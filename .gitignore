@@ -1,0 +1,24 @@
+node_modules
+dist
+.next
+out
+*.log
+.env
+.env.local
+.env.*.local
+coverage
+
+# Added by Project Command Center AI Agent
+*.key
+*.pem
+secrets.json
+node_modules/
+venv/
+.venv/
+dist/
+build/
+.next/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
