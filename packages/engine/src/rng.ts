@@ -81,6 +81,12 @@ export class SeededRNG {
     return { seed: this.initialSeed, callCount: this.callCount, state: this.state };
   }
 
+  /** Restore internal PRNG state from a snapshot */
+  setState(saved: { state: number; callCount: number }): void {
+    this.state = saved.state >>> 0;
+    this.callCount = saved.callCount;
+  }
+
   /** Reset to initial seed */
   reset(): void {
     this.state = this.initialSeed;

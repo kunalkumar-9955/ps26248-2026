@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSimulation } from '../context/SimulationContext.js';
+import { useLocale } from '../context/LocaleContext.js';
 import type { PlayerRole } from '@ps26248/schema';
 import {
   Users,
@@ -19,6 +20,7 @@ import {
   Wifi,
   WifiOff,
   UserCheck,
+  FileCheck2,
 } from 'lucide-react';
 
 const OPERATIONAL_ROLES: Array<{ role: PlayerRole; label: string; callsign: string }> = [
@@ -47,7 +49,12 @@ export const RoomLobbyModal: React.FC = () => {
     refreshRooms,
     availableScenarios,
     openScenarioLibrary,
+    preselectedScenarioId,
+    preselectedTrainingCtx,
+    clearPreselectedScenario,
+    openBriefing,
   } = useSimulation();
+  const { t } = useLocale();
 
   const [activeTab, setActiveTab] = useState<'join' | 'create'>('join');
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
@@ -58,13 +65,30 @@ export const RoomLobbyModal: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (preselectedScenarioId) {
+      setNewScenarioId(preselectedScenarioId);
+      setActiveTab('create');
+      clearPreselectedScenario();
+    }
+  }, [preselectedScenarioId, clearPreselectedScenario]);
+
+  useEffect(() => {
+    if (!isLobbyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeLobbyModal();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLobbyModalOpen, closeLobbyModal]);
+
   if (!isLobbyModalOpen) return null;
 
   const isDirector = activeRoom
     ? activeRoom.creatorId === currentUser?.id ||
       activeRoom.members.find((m) => m.userId === currentUser?.id)?.assignedRole === 'WHITE_CELL_DIRECTOR' ||
-      currentUser?.defaultRole === 'WHITE_CELL_DIRECTOR'
-    : currentUser?.defaultRole === 'WHITE_CELL_DIRECTOR' || currentUser?.systemRole === 'INSTRUCTOR';
+      (currentUser?.systemRole !== 'ADMIN' && currentUser?.defaultRole === 'WHITE_CELL_DIRECTOR')
+    : (currentUser?.systemRole !== 'ADMIN' && currentUser?.defaultRole === 'WHITE_CELL_DIRECTOR') || currentUser?.systemRole === 'INSTRUCTOR';
 
   const myMember = activeRoom?.members.find((m) => m.userId === currentUser?.id);
 
@@ -95,7 +119,7 @@ export const RoomLobbyModal: React.FC = () => {
     setActionError(null);
     setIsSubmitting(true);
     try {
-      await createRoom(newRoomName, newScenarioId, newParticipantLimit);
+      await createRoom(newRoomName, newScenarioId, newParticipantLimit, preselectedTrainingCtx || undefined);
     } catch (err: any) {
       setActionError(err.message || 'Failed to provision exercise room');
     } finally {
@@ -116,15 +140,23 @@ export const RoomLobbyModal: React.FC = () => {
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-box" style={{ maxWidth: 900, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lobby-modal-title"
+        className="modal-box"
+        style={{ maxWidth: 900, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
+      >
         {/* ── Modal Header ── */}
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Users size={18} color="var(--amber-bright)" />
+            <Users size={18} color="var(--amber-bright)" aria-hidden="true" />
             <div>
-              <span className="modal-title">DSSC MULTIPLAYER EXERCISE LOBBY</span>
+              <h2 id="lobby-modal-title" className="modal-title" style={{ margin: 0 }}>
+                {t('lobby.title')}
+              </h2>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>
-                DEFENCE SERVICES STAFF COLLEGE • JOINT OPERATIONS WARFARE LAB
+                {t('lobby.subtitle')}
               </div>
             </div>
           </div>
@@ -132,22 +164,22 @@ export const RoomLobbyModal: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             {currentUser && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.4)', padding: '3px 8px', borderRadius: 4, border: '1px solid var(--border)' }}>
-                <Shield size={12} color="var(--cyan-bright)" />
+                <Shield size={12} color="var(--cyan-bright)" aria-hidden="true" />
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--cyan-bright)', fontWeight: 600 }}>
                   {currentUser.rank} {currentUser.displayName}
                 </span>
               </div>
             )}
-            <button onClick={closeLobbyModal} className="btn btn--icon" title="Close Lobby">
-              <X size={14} />
+            <button type="button" onClick={closeLobbyModal} className="btn btn--icon" title={t('common.close')} aria-label={t('common.close')}>
+              <X size={14} aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* ── Error Banner ── */}
         {actionError && (
-          <div style={{ background: 'rgba(239,68,68,0.2)', border: '1px solid var(--red-bright)', padding: '6px 12px', color: 'var(--red-bright)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
-            ⚠️ {actionError}
+          <div role="alert" style={{ background: 'rgba(239,68,68,0.2)', border: '1px solid var(--red-bright)', padding: '6px 12px', color: 'var(--red-bright)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
+            [!] {actionError}
           </div>
         )}
 
@@ -231,7 +263,7 @@ export const RoomLobbyModal: React.FC = () => {
                                 <span style={{ fontWeight: 700, color: 'var(--text-bright)', fontSize: 13 }}>
                                   {room.name}
                                 </span>
-                                <span className={`badge ${room.status === 'RUNNING' ? 'badge--live' : 'badge--neutral'}`} style={{ fontSize: 9 }}>
+                                <span className={`badge ${room.status === 'RUNNING' ? 'badge--live' : 'badge--neutral'}`} style={{ fontSize: 11 }}>
                                   {room.status}
                                 </span>
                               </div>
@@ -291,7 +323,7 @@ export const RoomLobbyModal: React.FC = () => {
                             border: 'none',
                             color: 'var(--cyan-bright)',
                             fontFamily: 'var(--font-mono)',
-                            fontSize: 9,
+                            fontSize: 11,
                             cursor: 'pointer',
                             textDecoration: 'underline',
                           }}
@@ -379,6 +411,15 @@ export const RoomLobbyModal: React.FC = () => {
 
                 {/* Tactical Join Code Badge */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => openBriefing(activeRoom.exerciseId || activeRoom.scenarioId, activeRoom.sessionId || undefined, activeRoom.id)}
+                    className="btn btn--tactical"
+                    style={{ padding: '6px 12px', fontSize: 11 }}
+                  >
+                    <FileCheck2 size={13} />
+                    ROLE BRIEFING
+                  </button>
                   <div
                     onClick={handleCopyCode}
                     style={{
@@ -394,7 +435,7 @@ export const RoomLobbyModal: React.FC = () => {
                     title="Click to copy join code"
                   >
                     <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>JOIN CODE:</span>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 700, color: 'var(--amber-bright)', letterSpacing: '0.12em' }}>
+                    <span id="lobby-join-code-value" style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 700, color: 'var(--amber-bright)', letterSpacing: '0.12em' }}>
                       {activeRoom.joinCode}
                     </span>
                     {copiedCode ? <Check size={14} color="var(--green-bright)" /> : <Copy size={14} color="var(--amber-bright)" />}
@@ -446,7 +487,7 @@ export const RoomLobbyModal: React.FC = () => {
                             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-bright)' }}>
                               {member.rank} {member.displayName}
                             </div>
-                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>
+                            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>
                               {roleMeta.callsign} {isMe && '(YOU)'}
                             </div>
                           </div>
@@ -456,13 +497,13 @@ export const RoomLobbyModal: React.FC = () => {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }} title={member.isOnline ? 'Active Connection' : 'Disconnected'}>
                           {member.isOnline ? (
                             <>
-                              <div style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--green-bright)', boxShadow: '0 0 6px var(--green-bright)' }} />
-                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--green-bright)' }}>ONLINE</span>
+                              <div style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--green-bright)' }} />
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--green-bright)' }}>ONLINE</span>
                             </>
                           ) : (
                             <>
                               <div style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--text-muted)' }} />
-                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>OFFLINE</span>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>OFFLINE</span>
                             </>
                           )}
                         </div>
@@ -488,7 +529,7 @@ export const RoomLobbyModal: React.FC = () => {
                           </div>
                         ) : (
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span className="badge badge--neutral" style={{ fontSize: 9 }}>
+                            <span className="badge badge--neutral" style={{ fontSize: 11 }}>
                               {roleMeta.label}
                             </span>
                           </div>
@@ -497,7 +538,7 @@ export const RoomLobbyModal: React.FC = () => {
 
                       {/* Readiness status */}
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 6 }}>
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>STATUS:</span>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>STATUS:</span>
                         {member.isReady ? (
                           <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: 'var(--green-bright)', fontSize: 10, fontWeight: 600 }}>
                             <CheckCircle2 size={11} /> READY

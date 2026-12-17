@@ -20,6 +20,18 @@ export type ActionType =
   | 'SUBMIT_PROBE'
   | 'VIEW_AAR'
   | 'EXPORT_AAR'
+  | 'VIEW_OTHER_AAR'
+  | 'MANAGE_ANNOTATIONS'
+  | 'MANAGE_SCENARIOS'
+  | 'MANAGE_CURRICULUM'
+  | 'REVIEW_TRAINING'
+  | 'SUBMIT_REFLECTION'
+  | 'VIEW_REPLAY_GROUND_TRUTH'
+  | 'VIEW_REPLAY_EVENTS'
+  | 'VIEW_ADMIN_OPS'
+  | 'MANAGE_BACKUPS'
+  | 'MANAGE_ADAPTIVE'
+  | 'VIEW_ADAPTIVE'
   | 'JOIN_ROOM'
   | 'LEAVE_ROOM'
   | 'SET_READY';
@@ -31,6 +43,7 @@ export interface AuthUser {
   rank: string;
   defaultRole: PlayerRole;
   systemRole: SystemRole;
+  preferredLang?: 'en' | 'hi';
 }
 
 export interface PermissionContext {
@@ -47,14 +60,33 @@ export function checkPermission(
   action: ActionType,
   context?: PermissionContext
 ): { allowed: boolean; reason?: string } {
-  const isInstructor = user.systemRole === 'INSTRUCTOR' || user.systemRole === 'ADMIN' || user.defaultRole === 'WHITE_CELL_DIRECTOR' || context?.assignedRole === 'WHITE_CELL_DIRECTOR';
   const isAdmin = user.systemRole === 'ADMIN';
+  const isInstructor =
+    user.systemRole === 'INSTRUCTOR' ||
+    user.defaultRole === 'WHITE_CELL_DIRECTOR' ||
+    context?.assignedRole === 'WHITE_CELL_DIRECTOR';
   const role = context?.assignedRole || user.defaultRole;
 
   switch (action) {
+    case 'VIEW_ADMIN_OPS':
+    case 'MANAGE_BACKUPS':
+      if (isAdmin) return { allowed: true };
+      return { allowed: false, reason: 'Administrator (ADMIN) authorization required for system operations and backups' };
+
     case 'CREATE_ROOM':
+    case 'MANAGE_SCENARIOS':
+    case 'MANAGE_CURRICULUM':
+    case 'REVIEW_TRAINING':
+    case 'MANAGE_ADAPTIVE':
       if (isInstructor || isAdmin) return { allowed: true };
-      return { allowed: false, reason: 'Only Directing Staff (Instructors/Admins) may create exercise rooms' };
+      return { allowed: false, reason: 'Only Directing Staff (Instructors/Admins) may manage rooms, scenarios, curriculums, adaptive difficulty, or training reviews' };
+
+    case 'VIEW_ADAPTIVE':
+      return { allowed: true };
+
+    case 'SUBMIT_REFLECTION':
+      if (role === 'OBSERVER' || user.systemRole === 'OBSERVER') return { allowed: false, reason: 'Observers cannot submit trainee self-reflections' };
+      return { allowed: true };
 
     case 'CLOSE_ROOM':
       if (isInstructor || isAdmin || context?.isRoomCreator) return { allowed: true };
@@ -74,25 +106,33 @@ export function checkPermission(
       return { allowed: false, reason: 'Simulation lifecycle controls are restricted to White Cell Director' };
 
     case 'TRIGGER_INJECT':
-      if (role === 'WHITE_CELL_DIRECTOR') return { allowed: true };
+      if (role === 'WHITE_CELL_DIRECTOR' || user.systemRole === 'INSTRUCTOR') return { allowed: true };
       return { allowed: false, reason: 'Tactical inject execution is restricted exclusively to White Cell Director' };
 
     case 'VIEW_GROUND_TRUTH':
-      if (role === 'WHITE_CELL_DIRECTOR') return { allowed: true };
-      return { allowed: false, reason: 'Unfiltered ground truth is restricted to White Cell Director' };
+    case 'VIEW_REPLAY_GROUND_TRUTH':
+    case 'VIEW_REPLAY_EVENTS':
+      if (role === 'WHITE_CELL_DIRECTOR' || user.systemRole === 'INSTRUCTOR') return { allowed: true };
+      return { allowed: false, reason: 'Unfiltered ground truth is restricted exclusively to White Cell Director / Instructor' };
+
+    case 'MANAGE_ANNOTATIONS':
+    case 'VIEW_OTHER_AAR':
+      if (isInstructor || isAdmin) return { allowed: true };
+      return { allowed: false, reason: 'Directing Staff authorization required' };
 
     case 'SUBMIT_ORDER':
-      if (role === 'OBSERVER') return { allowed: false, reason: 'Observers have read-only access and cannot issue orders' };
+      if (role === 'OBSERVER' || user.systemRole === 'OBSERVER') return { allowed: false, reason: 'Observers have read-only access and cannot issue orders' };
       if (role === 'WHITE_CELL_DIRECTOR') return { allowed: false, reason: 'White Cell directs exercise events, not tactical unit orders' };
       return { allowed: true };
 
     case 'SEND_MESSAGE':
-      if (role === 'OBSERVER') return { allowed: false, reason: 'Observers cannot transmit tactical comms' };
+      if (role === 'OBSERVER' || user.systemRole === 'OBSERVER') return { allowed: false, reason: 'Observers cannot transmit tactical comms' };
       return { allowed: true };
 
     case 'SUBMIT_DIAGNOSIS':
     case 'SUBMIT_PROBE':
-      if (role === 'OBSERVER') return { allowed: false, reason: 'Observers do not participate in evaluated trainee probes' };
+      if (role === 'OBSERVER' || user.systemRole === 'OBSERVER') return { allowed: false, reason: 'Observers do not participate in evaluated trainee probes' };
+      if (role === 'WHITE_CELL_DIRECTOR') return { allowed: false, reason: 'White Cell Director oversees evaluation and does not submit trainee responses' };
       return { allowed: true };
 
     case 'VIEW_AAR':

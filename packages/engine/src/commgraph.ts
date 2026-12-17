@@ -110,9 +110,48 @@ export class CommGraph {
     // Find all links connected to this node and mark them
     for (const [id, link] of this.state.links) {
       if (link.fromNodeId === nodeId || link.toNodeId === nodeId) {
-        this.state.links.set(id, { ...link, cyberCompromised: true });
+        this.state.links.set(id, { ...link, cyberCompromised: true, status: 'DEGRADED' });
       }
     }
+  }
+
+  /** Apply jamming/outage directly to a specific link */
+  applyLinkDegradation(linkId: string, jammingLevel: number, status?: NetStatus): boolean {
+    const link = this.state.links.get(linkId);
+    if (!link) return false;
+    const nextJamming = Math.min(1, Math.max(0, Math.max(link.jammingLevel, jammingLevel)));
+    const nextStatus: NetStatus = status ?? (nextJamming >= 0.8 ? 'DOWN' : nextJamming >= 0.3 ? 'DEGRADED' : link.status);
+    this.state.links.set(linkId, {
+      ...link,
+      jammingLevel: nextJamming,
+      status: nextStatus,
+    });
+    return true;
+  }
+
+  /** Apply jamming or outage across all links matching a PACE tier or all links */
+  applyTierDegradation(paceTier: PaceTier | 'ALL', jammingLevel: number, status?: NetStatus): string[] {
+    const affected: string[] = [];
+    for (const [id, link] of this.state.links) {
+      if (paceTier === 'ALL' || link.paceTier === paceTier) {
+        if (this.applyLinkDegradation(id, jammingLevel, status)) {
+          affected.push(id);
+        }
+      }
+    }
+    return affected;
+  }
+
+  /** Mark all links attached to a comm node as DOWN (node failure) */
+  applyNodeFailure(nodeId: string): string[] {
+    const affected: string[] = [];
+    for (const [id, link] of this.state.links) {
+      if (link.fromNodeId === nodeId || link.toNodeId === nodeId) {
+        this.state.links.set(id, { ...link, status: 'DOWN', jammingLevel: Math.max(link.jammingLevel, 1.0) });
+        affected.push(id);
+      }
+    }
+    return affected;
   }
 
   /** Restore a link from jamming/cyber effects */

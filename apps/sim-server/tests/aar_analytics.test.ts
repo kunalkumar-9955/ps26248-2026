@@ -23,13 +23,13 @@ describe('Phase 7: Advanced AAR Analytics, Performance Evaluation & Report Valid
     sessionManager.init();
 
     // Authenticate users
-    const dirAuth = authService.authenticateUser({ username: 'director' });
+    const dirAuth = authService.authenticateUser({ username: 'director', password: 'dssc2026' });
     directorToken = dirAuth!.token;
 
-    const hqAuth = authService.authenticateUser({ username: 'hq_cmd' });
+    const hqAuth = authService.authenticateUser({ username: 'hq_cmd', password: 'dssc2026' });
     hqCommanderToken = hqAuth!.token;
 
-    const landAuth = authService.authenticateUser({ username: 'land_cmd' });
+    const landAuth = authService.authenticateUser({ username: 'land_cmd', password: 'dssc2026' });
     landCommanderToken = landAuth!.token;
 
     // Create a populated exercise session
@@ -387,6 +387,7 @@ describe('Phase 7: Advanced AAR Analytics, Performance Evaluation & Report Valid
     const res = await app.inject({
       method: 'GET',
       url: `/api/aar/${populatedSessionId}`,
+      headers: { authorization: `Bearer ${directorToken}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -402,6 +403,7 @@ describe('Phase 7: Advanced AAR Analytics, Performance Evaluation & Report Valid
     const res = await app.inject({
       method: 'GET',
       url: `/api/aar/${populatedSessionId}/csv`,
+      headers: { authorization: `Bearer ${directorToken}` },
     });
 
     expect(res.statusCode).toBe(200);
@@ -444,6 +446,7 @@ describe('Phase 7: Advanced AAR Analytics, Performance Evaluation & Report Valid
     const res = await app.inject({
       method: 'GET',
       url: `/api/aar/${populatedSessionId}/print`,
+      headers: { authorization: `Bearer ${directorToken}` },
     });
 
     expect(res.statusCode).toBe(200);

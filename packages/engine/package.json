@@ -1,8 +1,9 @@
 {
   "name": "@ps26248/engine",
-  "version": "1.0.0",
+  "version": "1.15.0",
   "description": "Deterministic simulation engine for PS26248",
   "main": "./dist/index.js",
+  "type": "module",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {

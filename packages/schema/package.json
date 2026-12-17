@@ -1,6 +1,6 @@
 {
   "name": "@ps26248/schema",
-  "version": "1.0.0",
+  "version": "1.15.0",
   "description": "Shared Zod schemas for PS26248",
   "main": "./dist/index.js",
   "type": "module",

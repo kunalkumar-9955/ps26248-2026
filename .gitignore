@@ -7,6 +7,13 @@ out
 .env.local
 .env.*.local
 coverage
+*.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm
+apps/sim-server/data/
+deploy/
+release/
 
 # Added by Project Command Center AI Agent
 *.key

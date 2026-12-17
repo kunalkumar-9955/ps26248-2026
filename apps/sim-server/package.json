@@ -1,6 +1,6 @@
 {
   "name": "@ps26248/sim-server",
-  "version": "1.0.0",
+  "version": "1.15.0",
   "description": "Simulation Server and Real-Time WebSocket Daemon for PS26248",
   "main": "./dist/index.js",
   "type": "module",

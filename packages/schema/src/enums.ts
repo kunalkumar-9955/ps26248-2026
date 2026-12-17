@@ -127,6 +127,7 @@ export const MessageStatusSchema = z.enum([
   'CORRUPTED',
   'SPOOFED',
   'DELAYED',
+  'EXPIRED',
 ]);
 export type MessageStatus = z.infer<typeof MessageStatusSchema>;
 
@@ -269,10 +270,12 @@ export const SimEventTypeSchema = z.enum([
   'MESSAGE_CORRUPTED',
   'MESSAGE_SPOOFED',
   'MESSAGE_DELIVERED',
+  'MESSAGE_EXPIRED',
   'NET_DEGRADED',
   'NET_RESTORED',
   'PACE_SWITCHED',
   'EMCON_CHANGED',
+  'EMCON_VIOLATION',
   'ORDER_ISSUED',
   'ORDER_RECEIVED',
   'ORDER_LOST',
@@ -289,6 +292,12 @@ export const SimEventTypeSchema = z.enum([
   'SNAPSHOT_TAKEN',
   'OBJECTIVE_COMPLETED',
   'OBJECTIVE_FAILED',
+  'ADAPTATION_PROPOSED',
+  'ADAPTATION_APPROVED',
+  'ADAPTATION_REJECTED',
+  'ADAPTATION_APPLIED',
+  'ADAPTATION_FROZEN',
+  'ADAPTATION_RESET',
 ]);
 export type SimEventType = z.infer<typeof SimEventTypeSchema>;
 

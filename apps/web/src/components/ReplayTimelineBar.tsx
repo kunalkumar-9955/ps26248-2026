@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSimulation } from '../context/SimulationContext.js';
+import { useLocale } from '../context/LocaleContext.js';
 import type { PlayerRole } from '@ps26248/schema';
 import {
   Play,
@@ -45,6 +46,7 @@ export const ReplayTimelineBar: React.FC = () => {
     jumpToMarker,
     currentRole,
   } = useSimulation();
+  const { t, prefersReducedMotion, formatNum } = useLocale();
 
   if (!isReplayMode) return null;
 
@@ -66,11 +68,11 @@ export const ReplayTimelineBar: React.FC = () => {
   return (
     <div className="replay-hud">
       {/* ── Top Bar: Status, Role Switcher, and Exit ── */}
-      <div className="replay-hud-top">
+      <div className="replay-hud-top" style={{ flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="badge-replay">
-            <RotateCcw size={11} style={{ animation: replayIsPlaying ? 'spin 3s linear infinite' : 'none' }} />
-            HISTORICAL TIMELINE REPLAY
+            <RotateCcw size={11} aria-hidden="true" style={{ animation: replayIsPlaying && !prefersReducedMotion ? 'spin 3s linear infinite' : 'none' }} />
+            {t('replay.badge')}
           </span>
           <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 13, fontWeight: 700, color: 'var(--amber-bright)' }}>
             {replayMetadata?.scenarioTitle || 'MISSION REPLAY'}
@@ -78,40 +80,57 @@ export const ReplayTimelineBar: React.FC = () => {
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>
             (SEED: {replayMetadata?.seed})
           </span>
+          {replayState?.adaptiveState && (
+            <span
+              data-testid="replay-adaptive-badge"
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 10,
+                padding: '2px 7px',
+                borderRadius: 4,
+                border: '1px solid var(--cyan)',
+                color: 'var(--cyan-bright)',
+                background: 'rgba(6,182,212,0.12)',
+              }}
+            >
+              {t('adaptive.replayDifficultyPrefix')}: {replayState.adaptiveState.level} ({replayState.adaptiveState.policyMode}
+              {replayState.adaptiveState.frozen ? ' · FROZEN' : ''})
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {/* Historical Perspective Role Selector */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.5)', padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)' }}>
-            <Layers size={11} color="var(--amber-bright)" />
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>PERSPECTIVE:</span>
+            <Layers size={11} color="var(--amber-bright)" aria-hidden="true" />
+            <label htmlFor="replay-perspective-select" style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>
+              {t('replay.perspectiveLabel')}:
+            </label>
             <select
+              id="replay-perspective-select"
               className="role-select"
               value={replayRole}
               onChange={(e) => {
                 const newRole = e.target.value as PlayerRole;
                 setReplayRole(newRole);
-                seekReplay(replayTick);
+                seekReplay(replayTick, newRole);
               }}
               style={{ fontSize: 11, borderColor: 'transparent' }}
             >
               {REPLAY_ROLES.filter((r) => {
-                if (r.role === 'WHITE_CELL_DIRECTOR' && currentRole !== 'WHITE_CELL_DIRECTOR') {
-                  return false; // Security filter: non-directors cannot select Ground Truth
-                }
-                return true;
+                if (currentRole === 'WHITE_CELL_DIRECTOR') return true;
+                return r.role === currentRole;
               }).map((r) => (
                 <option key={r.role} value={r.role}>
-                  {r.label} ({r.callsign})
+                  {t(`roles.${r.role}`)} ({r.callsign})
                 </option>
               ))}
             </select>
           </div>
 
-          {/* Exit Replay Button */}
-          <button onClick={exitReplay} className="btn" style={{ background: 'rgba(239,68,68,0.2)', borderColor: 'rgba(239,68,68,0.5)', color: 'var(--red-bright)', fontSize: 11 }}>
-            <LogOut size={12} />
-            EXIT REPLAY
+          <button type="button" onClick={exitReplay} className="btn" style={{ background: 'rgba(239,68,68,0.2)', borderColor: 'rgba(239,68,68,0.5)', color: 'var(--red-bright)', fontSize: 11 }}>
+            <LogOut size={12} aria-hidden="true" />
+            {t('replay.exitReplayBtn')}
           </button>
         </div>
       </div>
@@ -130,7 +149,7 @@ export const ReplayTimelineBar: React.FC = () => {
               <div style={{ fontStyle: 'italic', color: 'var(--text-primary)', marginTop: 2 }}>
                 "{decisionAtTick.rationale}"
               </div>
-              <div style={{ display: 'flex', gap: 12, fontSize: 9, opacity: 0.8, marginTop: 2 }}>
+              <div style={{ display: 'flex', gap: 12, fontSize: 11, opacity: 0.8, marginTop: 2 }}>
                 <span>CONFIDENCE: {Math.round((decisionAtTick.confidence || 0) * 100)}%</span>
                 <span>INFO QUALITY: {Math.round((decisionAtTick.information_quality || 0) * 100)}%</span>
               </div>
@@ -214,6 +233,8 @@ export const ReplayTimelineBar: React.FC = () => {
           min={0}
           max={replayMaxTicks}
           value={replayTick}
+          aria-label={t('replay.sliderAriaLabel')}
+          aria-valuetext={`${replayTick} / ${replayMaxTicks}`}
           onChange={(e) => seekReplay(parseInt(e.target.value, 10))}
           className="replay-slider"
         />
@@ -223,76 +244,84 @@ export const ReplayTimelineBar: React.FC = () => {
       <div className="replay-ctrl-row">
         {/* Tick counter display */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>REPLAY TICK:</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>{t('replay.tickLabel')}:</span>
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 700, color: 'var(--amber-bright)' }}>
             {String(replayTick).padStart(4, '0')} / {replayMaxTicks}
           </span>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>
-            ({pct.toFixed(0)}%)
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>
+            ({formatNum(pct, 0)}%)
           </span>
         </div>
 
         {/* Primary Playback Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
+            type="button"
             onClick={() => seekReplay(Math.max(0, replayTick - 1))}
             className="btn btn--icon"
-            title="Step 1 Tick Backward"
+            title={t('replay.stepBackLabel')}
+            aria-label={t('replay.stepBackLabel')}
           >
-            <SkipBack size={13} />
+            <SkipBack size={13} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             onClick={toggleReplayPlay}
             className={`btn ${replayIsPlaying ? 'btn--pause' : 'btn--execute'}`}
             style={{ minWidth: 90 }}
           >
             {replayIsPlaying ? (
               <>
-                <Pause size={12} /> PAUSE
+                <Pause size={12} aria-hidden="true" /> {t('replay.pauseBtn')}
               </>
             ) : (
               <>
-                <Play size={12} /> PLAY
+                <Play size={12} aria-hidden="true" /> {t('replay.playBtn')}
               </>
             )}
           </button>
 
           <button
+            type="button"
             onClick={() => seekReplay(Math.min(replayMaxTicks, replayTick + 1))}
             className="btn btn--icon"
-            title="Step 1 Tick Forward"
+            title={t('replay.stepForwardLabel')}
+            aria-label={t('replay.stepForwardLabel')}
           >
-            <SkipForward size={13} />
+            <SkipForward size={13} aria-hidden="true" />
           </button>
         </div>
 
         {/* Marker Jump Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)', marginRight: 2 }}>JUMP:</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', marginRight: 2 }}>JUMP:</span>
           <button
+            type="button"
             onClick={() => jumpToMarker('decision', 'next')}
             className="btn"
             style={{ fontSize: 10, padding: '3px 7px', borderColor: 'rgba(16,185,129,0.4)', color: 'var(--green-bright)' }}
-            title="Jump to Next Operational Order"
+            title={t('replay.jumpOrder')}
           >
-            <Crosshair size={10} /> ORDER
+            <Crosshair size={10} aria-hidden="true" /> {t('replay.jumpOrder')}
           </button>
           <button
+            type="button"
             onClick={() => jumpToMarker('inject', 'next')}
             className="btn"
             style={{ fontSize: 10, padding: '3px 7px', borderColor: 'rgba(245,158,11,0.4)', color: 'var(--amber-bright)' }}
-            title="Jump to Next Adversarial Inject"
+            title={t('replay.jumpInject')}
           >
-            <Zap size={10} /> INJECT
+            <Zap size={10} aria-hidden="true" /> {t('replay.jumpInject')}
           </button>
           <button
+            type="button"
             onClick={() => jumpToMarker('probe', 'next')}
             className="btn"
             style={{ fontSize: 10, padding: '3px 7px', borderColor: 'rgba(6,182,212,0.4)', color: 'var(--cyan-bright)' }}
-            title="Jump to Next SAGAT Flash Probe"
+            title={t('replay.jumpProbe')}
           >
-            <HelpCircle size={10} /> PROBE
+            <HelpCircle size={10} aria-hidden="true" /> {t('replay.jumpProbe')}
           </button>
         </div>
 

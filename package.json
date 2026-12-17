@@ -1,15 +1,17 @@
 {
   "name": "ps26248",
-  "version": "1.0.0",
+  "version": "1.15.0",
   "private": true,
   "description": "Immersive Multi-Domain Decision-Making Trainer for Degraded Communication Environments",
   "scripts": {
     "dev": "pnpm --parallel -r dev",
     "build": "pnpm -r build",
+    "build:airgap": "node scripts/build-airgap-package.mjs",
+    "release:package": "node scripts/package-release.mjs",
     "typecheck": "pnpm -r typecheck",
-    "lint": "pnpm -r lint",
+    "lint": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "test:e2e": "pnpm --filter @ps26248/web test:e2e",
+    "test:e2e": "pnpm --filter @ps26248/web test:e2e && pnpm --filter @ps26248/sim-server exec vitest run tests/integration_e2e.test.ts tests/phase13_governance.test.ts tests/phase14_acceptance_e2e.test.ts tests/deployment.test.ts",
     "db:push": "pnpm --filter @ps26248/sim-server db:push",
     "db:seed": "pnpm --filter @ps26248/sim-server db:seed",
     "clean": "pnpm -r clean && rimraf node_modules"

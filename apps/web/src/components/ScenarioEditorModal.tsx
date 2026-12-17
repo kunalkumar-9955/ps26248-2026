@@ -97,6 +97,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<EditorTab>('general');
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveMessage, setSaveMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -189,7 +190,7 @@ export const ScenarioEditorModal: React.FC = () => {
             strength: 100,
             isAlive: true,
             concealment: 0.3,
-            sensors: [{ id: 's-rad-hq', type: 'RADAR', rangeGridUnits: 12, accuracyPct: 90, affectedByJamming: true, affectedByEMCON: true }],
+            sensors: [{ id: 's-rad-hq', type: 'RADAR', rangeGridUnits: 12, accuracyPct: 0.9, affectedByJamming: true, affectedByEMCON: true }],
           },
           {
             id: 'blue-inf-1',
@@ -200,7 +201,7 @@ export const ScenarioEditorModal: React.FC = () => {
             strength: 100,
             isAlive: true,
             concealment: 0.2,
-            sensors: [{ id: 's-vis-inf', type: 'VISUAL', rangeGridUnits: 6, accuracyPct: 85, affectedByJamming: false, affectedByEMCON: false }],
+            sensors: [{ id: 's-vis-inf', type: 'VISUAL', rangeGridUnits: 6, accuracyPct: 0.85, affectedByJamming: false, affectedByEMCON: false }],
           },
         ],
         commNodes: [
@@ -487,14 +488,23 @@ export const ScenarioEditorModal: React.FC = () => {
     }
   };
 
-  const handleSaveDraft = async () => {
-    if (!scenario) return;
+  const [persistedCustomId, setPersistedCustomId] = useState<string | null>(() =>
+    editingScenarioId && !editingScenarioId.startsWith('11111111') ? editingScenarioId : null
+  );
+
+  useEffect(() => {
+    setPersistedCustomId(editingScenarioId && !editingScenarioId.startsWith('11111111') ? editingScenarioId : null);
+  }, [editingScenarioId]);
+
+  const handleSaveDraft = async (): Promise<boolean> => {
+    if (!scenario) return false;
     setIsSaving(true);
     setSaveMessage(null);
     try {
-      const isExistingCustom = editingScenarioId && !editingScenarioId.startsWith('11111111');
+      const targetCustomId = persistedCustomId || (editingScenarioId && !editingScenarioId.startsWith('11111111') ? editingScenarioId : null);
+      const isExistingCustom = Boolean(targetCustomId);
       const method = isExistingCustom ? 'PUT' : 'POST';
-      const url = isExistingCustom ? `/api/scenarios/${editingScenarioId}` : '/api/scenarios';
+      const url = isExistingCustom ? `/api/scenarios/${targetCustomId}` : '/api/scenarios';
 
       const res = await authFetch(url, {
         method,
@@ -507,12 +517,16 @@ export const ScenarioEditorModal: React.FC = () => {
         throw new Error(err.error || 'Failed to save scenario');
       }
 
+      const savedData = await res.json().catch(() => null);
+      setPersistedCustomId(savedData?.scenario?.id || scenario.id);
       setHasUnsavedChanges(false);
       setSaveMessage({ text: 'Draft saved successfully to faculty repository!', type: 'success' });
       await refreshScenarios();
       setTimeout(() => setSaveMessage(null), 3000);
+      return true;
     } catch (err: any) {
       setSaveMessage({ text: err.message, type: 'error' });
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -521,14 +535,19 @@ export const ScenarioEditorModal: React.FC = () => {
   const handlePublish = async () => {
     if (!scenario) return;
     if (validationResult && !validationResult.valid) {
-      alert(`Cannot publish scenario with blocking errors: ${validationResult.errors.map((e) => e.message).join(', ')}`);
+      setSaveMessage({
+        text: `Cannot publish scenario with blocking errors: ${validationResult.errors.map((e) => e.message).join(', ')}`,
+        type: 'error',
+      });
+      setActiveTab('validation');
       return;
     }
 
     setIsSaving(true);
     try {
-      // Ensure draft is saved first
-      await handleSaveDraft();
+      // Ensure draft is saved first and abort publish on failure
+      const savedOk = await handleSaveDraft();
+      if (!savedOk) return;
 
       const res = await authFetch(`/api/scenarios/${scenario.id}/publish`, {
         method: 'POST',
@@ -541,7 +560,7 @@ export const ScenarioEditorModal: React.FC = () => {
         throw new Error(err.error || 'Failed to publish scenario release');
       }
 
-      alert(`Scenario published immutable version successfully!`);
+      setSaveMessage({ text: 'Scenario published immutable version successfully!', type: 'success' });
       await refreshScenarios();
       closeScenarioEditor();
       openScenarioLibrary();
@@ -564,25 +583,47 @@ export const ScenarioEditorModal: React.FC = () => {
       setPlaytestResult(data.playtest);
       setActiveTab('validation');
     } catch (err: any) {
-      alert(`Playtest failed: ${err.message}`);
+      setSaveMessage({ text: `Playtest failed: ${err.message}`, type: 'error' });
     }
   };
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (hasUnsavedChanges) {
-      if (!window.confirm('You have unsaved changes in this scenario. Are you sure you want to close without saving?')) {
-        return;
-      }
+      setConfirmDiscardOpen(true);
+      return;
     }
+    setConfirmDiscardOpen(false);
     closeScenarioEditor();
     openScenarioLibrary();
-  };
+  }, [hasUnsavedChanges, closeScenarioEditor, openScenarioLibrary]);
+
+  useEffect(() => {
+    if (!isScenarioEditorOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleClose();
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [isScenarioEditorOpen, hasUnsavedChanges, handleClose]);
 
   if (!isScenarioEditorOpen || !scenario) return null;
 
   return (
     <div className="modal-backdrop">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="scenario-editor-title"
         className="modal-box"
         style={{
           width: '98vw',
@@ -602,20 +643,20 @@ export const ScenarioEditorModal: React.FC = () => {
             justifyContent: 'space-between',
             padding: '12px 20px',
             borderBottom: '1px solid var(--border)',
-            background: 'linear-gradient(90deg, rgba(6,182,212,0.12) 0%, rgba(15,23,42,0.9) 100%)',
+            background: 'var(--bg-surface)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             <Radio size={18} color="var(--cyan-bright)" />
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 13, fontWeight: 700, color: 'var(--cyan-bright)' }}>
+                <h2 id="scenario-editor-title" style={{ fontFamily: 'var(--font-tactical)', fontSize: 13, fontWeight: 700, color: 'var(--cyan-bright)', margin: 0 }}>
                   SCENARIO BUILDER: {scenario.name}
-                </span>
+                </h2>
                 <span
                   style={{
                     fontFamily: 'var(--font-mono)',
-                    fontSize: 9,
+                    fontSize: 11,
                     padding: '1px 5px',
                     borderRadius: 3,
                     background: hasUnsavedChanges ? 'rgba(245,158,11,0.2)' : 'rgba(34,197,94,0.2)',
@@ -665,15 +706,57 @@ export const ScenarioEditorModal: React.FC = () => {
               <Send size={12} /> PUBLISH RELEASE
             </button>
 
-            <button onClick={handleClose} className="btn btn--icon" title="Close Builder">
-              <X size={16} />
+            <button type="button" onClick={handleClose} className="btn btn--icon" title="Close Builder" aria-label="Close Scenario Builder">
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
 
+        {/* Accessible inline Unsaved Changes confirmation */}
+        {confirmDiscardOpen && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="editor-unsaved-title"
+            style={{
+              padding: '10px 20px',
+              background: 'rgba(245,158,11,0.16)',
+              borderBottom: '1px solid var(--amber)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <span id="editor-unsaved-title" style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--amber-bright)' }}>
+              You have unsaved scenario edits. Save draft first or confirm discarding edits to exit.
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" onClick={() => setConfirmDiscardOpen(false)} className="btn btn--tactical" style={{ fontSize: 11 }}>
+                KEEP EDITING
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscardOpen(false);
+                  setHasUnsavedChanges(false);
+                  closeScenarioEditor();
+                  openScenarioLibrary();
+                }}
+                className="btn"
+                style={{ fontSize: 11, borderColor: 'var(--red)', color: 'var(--red-bright)' }}
+              >
+                DISCARD &amp; CLOSE
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Save message notification */}
         {saveMessage && (
           <div
+            role={saveMessage.type === 'error' ? 'alert' : 'status'}
             style={{
               padding: '6px 20px',
               fontFamily: 'var(--font-mono)',
@@ -725,7 +808,7 @@ export const ScenarioEditorModal: React.FC = () => {
                   gap: 6,
                   padding: '7px 12px',
                   background: isActive ? 'rgba(6,182,212,0.15)' : 'transparent',
-                  color: isActive ? 'var(--cyan-bright)' : 'var(--text-dim)',
+                  color: isActive ? 'var(--cyan-bright)' : 'var(--text-muted)',
                   border: 'none',
                   borderBottom: isActive ? '2px solid var(--cyan-bright)' : '2px solid transparent',
                   borderRadius: 0,
@@ -873,7 +956,7 @@ export const ScenarioEditorModal: React.FC = () => {
                         />
                         <div style={{ flex: 1 }}>
                           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 600 }}>{t}</div>
-                          <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>{TERRAIN_DESCRIPTIONS[t]}</div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{TERRAIN_DESCRIPTIONS[t]}</div>
                         </div>
                       </button>
                     );
@@ -887,7 +970,7 @@ export const ScenarioEditorModal: React.FC = () => {
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                     <div>
-                      <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>WIDTH</label>
+                      <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>WIDTH</label>
                       <input
                         type="number"
                         min={10}
@@ -905,7 +988,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>HEIGHT</label>
+                      <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>HEIGHT</label>
                       <input
                         type="number"
                         min={10}
@@ -1036,7 +1119,7 @@ export const ScenarioEditorModal: React.FC = () => {
                           strength: 100,
                           isAlive: true,
                           concealment: 0.2,
-                          sensors: [{ id: `s-${newId}`, type: 'VISUAL', rangeGridUnits: 6, accuracyPct: 85, affectedByJamming: false, affectedByEMCON: false }],
+                          sensors: [{ id: `s-${newId}`, type: 'VISUAL', rangeGridUnits: 6, accuracyPct: 0.85, affectedByJamming: false, affectedByEMCON: false }],
                         },
                       ],
                     }));
@@ -1372,7 +1455,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
                     <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
                       <div>
-                        <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>DESCRIPTION / INTENT</label>
+                        <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>DESCRIPTION / INTENT</label>
                         <input
                           type="text"
                           value={obj.description}
@@ -1391,7 +1474,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       </div>
 
                       <div>
-                        <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>TARGET GRID (X, Y)</label>
+                        <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>TARGET GRID (X, Y)</label>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                           <input
                             type="number"
@@ -1430,7 +1513,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       </div>
 
                       <div>
-                        <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>RADIUS (CELLS)</label>
+                        <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>RADIUS (CELLS)</label>
                         <input
                           type="number"
                           min={1}
@@ -1525,7 +1608,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       </div>
 
                       <div>
-                        <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>ASSOCIATED UNIT</label>
+                        <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>ASSOCIATED UNIT</label>
                         <select
                           value={node.entityId}
                           onChange={(e) => {
@@ -1549,7 +1632,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>NODE TYPE</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>NODE TYPE</label>
                           <select
                             value={node.type}
                             onChange={(e) => {
@@ -1573,7 +1656,7 @@ export const ScenarioEditorModal: React.FC = () => {
                         </div>
 
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>ACTIVE PACE</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>ACTIVE PACE</label>
                           <select
                             value={node.activePace}
                             onChange={(e) => {
@@ -1672,7 +1755,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>FROM NODE</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>FROM NODE</label>
                           <select
                             value={link.fromNodeId}
                             onChange={(e) => {
@@ -1695,7 +1778,7 @@ export const ScenarioEditorModal: React.FC = () => {
                         </div>
 
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>TO NODE</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>TO NODE</label>
                           <select
                             value={link.toNodeId}
                             onChange={(e) => {
@@ -1720,7 +1803,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>PACE TIER</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>PACE TIER</label>
                           <select
                             value={link.paceTier}
                             onChange={(e) => {
@@ -1742,7 +1825,7 @@ export const ScenarioEditorModal: React.FC = () => {
                         </div>
 
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>LATENCY (MS)</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>LATENCY (MS)</label>
                           <input
                             type="number"
                             min={10}
@@ -1764,7 +1847,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>BANDWIDTH (KBPS)</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>BANDWIDTH (KBPS)</label>
                           <input
                             type="number"
                             min={8}
@@ -1784,7 +1867,7 @@ export const ScenarioEditorModal: React.FC = () => {
                         </div>
 
                         <div>
-                          <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>RELIABILITY (0-1.0)</label>
+                          <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>RELIABILITY (0-1.0)</label>
                           <input
                             type="number"
                             step="0.05"
@@ -2185,7 +2268,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>TRIGGER TICK:</span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>TRIGGER TICK:</span>
                         <input
                           type="number"
                           min={0}
@@ -2219,7 +2302,7 @@ export const ScenarioEditorModal: React.FC = () => {
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
                       <div>
-                        <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>INJECT TYPE</label>
+                        <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>INJECT TYPE</label>
                         <select
                           value={inj.type}
                           onChange={(e) => {
@@ -2251,7 +2334,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       </div>
 
                       <div>
-                        <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>INSTRUCTOR NOTES</label>
+                        <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>INSTRUCTOR NOTES</label>
                         <input
                           type="text"
                           value={inj.description}
@@ -2351,7 +2434,7 @@ export const ScenarioEditorModal: React.FC = () => {
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 9, color: 'var(--text-muted)' }}>PAUSE SECONDS:</span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>PAUSE SECONDS:</span>
                         <input
                           type="number"
                           min={30}
@@ -2452,7 +2535,7 @@ export const ScenarioEditorModal: React.FC = () => {
                 </span>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 8 }}>
                   <div>
-                    <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>DECISION LATENCY</label>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>DECISION LATENCY</label>
                     <input
                       type="number"
                       step="0.05"
@@ -2474,7 +2557,7 @@ export const ScenarioEditorModal: React.FC = () => {
                   </div>
 
                   <div>
-                    <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>DIAGNOSIS ACCURACY</label>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>DIAGNOSIS ACCURACY</label>
                     <input
                       type="number"
                       step="0.05"
@@ -2496,7 +2579,7 @@ export const ScenarioEditorModal: React.FC = () => {
                   </div>
 
                   <div>
-                    <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>PACE DISCIPLINE</label>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>PACE DISCIPLINE</label>
                     <input
                       type="number"
                       step="0.05"
@@ -2518,7 +2601,7 @@ export const ScenarioEditorModal: React.FC = () => {
                   </div>
 
                   <div>
-                    <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>SITUATION AWARENESS</label>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>SITUATION AWARENESS</label>
                     <input
                       type="number"
                       step="0.05"
@@ -2547,7 +2630,7 @@ export const ScenarioEditorModal: React.FC = () => {
                 </span>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 8 }}>
                   <div>
-                    <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>MISSION OBJECTIVES</label>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>MISSION OBJECTIVES</label>
                     <input
                       type="number"
                       step="0.05"
@@ -2569,7 +2652,7 @@ export const ScenarioEditorModal: React.FC = () => {
                   </div>
 
                   <div>
-                    <label style={{ fontSize: 9, color: 'var(--text-muted)' }}>FORCE PRESERVATION (CASUALTIES)</label>
+                    <label style={{ fontSize: 11, color: 'var(--text-muted)' }}>FORCE PRESERVATION (CASUALTIES)</label>
                     <input
                       type="number"
                       step="0.05"
@@ -2660,7 +2743,7 @@ export const ScenarioEditorModal: React.FC = () => {
                         <button
                           onClick={() => setActiveTab(err.section as EditorTab)}
                           className="btn btn--tactical"
-                          style={{ fontSize: 9, padding: '2px 6px' }}
+                          style={{ fontSize: 11, padding: '2px 6px' }}
                         >
                           GO TO SECTION
                         </button>

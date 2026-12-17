@@ -1,0 +1,28 @@
+# PS 26248: Phase 12 Previous-Phase Revalidation & Scalability/Reliability Audit
+
+**Project:** Immersive Multi-Domain Decision-Making Trainer for Degraded Communication Environments  
+**Audit Date:** 2026-12-08  
+**Baseline Verified:** `pnpm -r typecheck` (passed), `pnpm -r test` (**20 files, 139 / 139 tests passed** across `@ps26248/engine` 20, `@ps26248/web` 8, `@ps26248/sim-server` 111), **SQLite Schema v6**.
+
+---
+
+## 1. Phase-by-Phase Code & Test Revalidation (Phases 3–11)
+
+| Phase | Core Area | Automated Verification Baseline | Phase 12 Scalability, Concurrency & Reliability Audit Findings | Planned Phase 12 Remediation |
+| :---: | :--- | :--- | :--- | :--- |
+| **3** | Event Persistence, Snapshots & Replay | `replay.test.ts` (9/9) passing. | (1) `EventStore` (`packages/engine/src/eventstore.ts`) retains every `SimEvent` indefinitely in RAM (`events[]`) with `O(N)` `getLatestTick()`; (2) `replay.ts` lacks abuse rate limiting against repetitive seek storms. | Bound in-memory `EventStore` ring cache cleanly with running `O(1)` tick/count/hash tracking while retaining complete history in SQLite; add bounded replay/export rate limiter. |
+| **4** | Multiplayer Lobby, Rooms & RBAC | `rooms.test.ts` (16/16), `security_audit.test.ts` (7/7) passing. | (1) `ws.ts` lacks native server-side Ping/Pong heartbeat to evict dead TCP half-open clients; (2) Reconnecting before stale socket teardown creates duplicate `clientKey` slots; (3) No outbound sequence numbers (`serverSeq`), explicit delivery ACKs, or client-event idempotency deduplication; (4) `roomRoutes` room-creation (`POST /rooms`) & `messages` flood lack rate limiters. | Harden `@fastify/websocket` (`ws.ts`): heartbeat sweep, single-active-socket replacement per `(sessionId, userId, role)`, explicit `ACK` / `AUTH_SUCCESS` state recovery, `clientEventId` SQLite idempotency, monotonic `serverSeq`, and room/message/replay/AAR rate limiters. |
+| **5** | Scenario Builder & Library | `scenarios.test.ts` (14/14) passing. | Scenario validation & versioned snapshots are solid (`structuredClone` isolates rooms cleanly). | Maintain immutable scenario guarantees under concurrent multi-room stress. |
+| **6** | System Integration & Live Sim Loop | `integration_e2e.test.ts` (24/24) passing. | `SessionManager` keeps completed sessions and `divergenceHistory` live in RAM cleanly up to 3600 entries, but completed rooms/inactive idle sessions never reclaim unused session memory or prune transient maps if idle for long hours; `submitDecision` / `sendMessage` lack duplicate idempotency protection on HTTP retry. | Add `client_event_id` idempotency indexing in `decisions` & `messages` (Migration v7), bound session history & provide LRU/idle completed-session eviction (always reloadable from SQLite!). |
+| **7** | Advanced AAR Analytics | `aar_analytics.test.ts` (12/12) passing. | Heavy CSV / HTML / JSON AAR endpoints can be called repeatedly without per-user export rate throttling. | Protect heavy AAR export endpoints with bounded export rate limiter while preserving full legitimate exports. |
+| **8** | Hardening, Backup, Recovery & Admin | `backup_recovery.test.ts` (5/5), `performance.test.ts` (3/3), `deployment.test.ts` (1/1) passing. | (1) `index.ts` graceful shutdown calls `stopAllTimers()` without checkpointing running session snapshots or marking interrupted `RUNNING` sessions cleanly on restart; (2) `admin.ts` overview omits running session count, tick duration/lag health telemetry, event queue size, CPU load stats, failed connection breakdown, and recovery report status; (3) Clean startup needs explicit active-session crash-recovery auditing & `/readyz` readiness endpoint. | Implement full graceful checkpoint shutdown in `index.ts`, startup crash-recovery audit in `session_manager.ts`, `/readyz` readiness probe, and extend `/api/admin/overview` + `AdminOpsModal.tsx` with live server telemetry. |
+| **9** | Training Packs, Curriculum & Assessment | `training_packs.test.ts` (3/3), `phase9_training.test.ts` (7/7) passing. | SQLite training seeding & immutable curriculums verified clean across concurrent reads. | Verify multi-user concurrent curriculum & assessment execution cleanly. |
+| **10** | Accessibility, Localization & Usability | `phase10_a11y_i18n.test.tsx` (5/5), `phase10_localization.test.ts` (4/4) passing. | Web client (`SimulationContext.tsx`) lacks client-side exponential backoff reconnect jitter, duplicate submission `clientEventId`, and heartbeat `PONG` handling cleanly paired with `ws.ts`. | Upgrade `SimulationContext.tsx` with backoff reconnect, `clientEventId` tags on decisions/messages, and sequence tracking; extend `AdminOpsModal.tsx` with EN/HI accessible capacity metrics. |
+| **11** | Adaptive Simulation Intelligence | `adaptive.test.ts` (4/4), `phase11_adaptive.test.ts` (4/4), `phase11_adaptive_ui.test.tsx` (3/3) passing. | Multi-session concurrent determinism verified structurally; needs verification under simultaneous multi-room load & server restarts. | Include concurrent multi-room adaptive determinism & restart persistence inside Phase 12 stress suite. |
+
+---
+
+## 2. Live Browser QA Status Prior to Phase 12 Changes
+
+- Workstation Chrome DevTools MCP remains blocked unless Chrome remote debugging is enabled (`C:\Users\kunal\AppData\Local\Google\Chrome\User Data\DevToolsActivePort` absent during Phases 9–11 checks).
+- Automated DOM SSR component tests (`apps/web/tests/`, `8/8`), Vite production build checks, and isolated fresh-machine `deployment.test.ts` pass cleanly. Multi-user independent testing in Phase 12 will employ multiple independent authenticated HTTP + WebSocket Node test clients AND attempt multi-context browser automation if `DevToolsActivePort` becomes active.

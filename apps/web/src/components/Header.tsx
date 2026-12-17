@@ -1,189 +1,552 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSimulation } from '../context/SimulationContext.js';
+import { useLocale } from '../context/LocaleContext.js';
 import type { PlayerRole } from '@ps26248/schema';
-import type { UserProfile } from '../types.js';
 import {
-  Play, Pause, StepForward, Shield, Volume2, VolumeX, FileText, Layers, Users, User, FolderGit2,
+  Play,
+  Pause,
+  StepForward,
+  Shield,
+  Volume2,
+  VolumeX,
+  FileText,
+  Users,
+  User,
+  FolderGit2,
+  LogOut,
+  ShieldAlert,
+  GraduationCap,
+  CheckCircle2,
+  FileCheck2,
+  Languages,
+  SlidersHorizontal,
+  RotateCcw,
+  LayoutDashboard,
+  Menu,
+  X,
+  ChevronDown,
 } from 'lucide-react';
+import { StatusBadge } from './ui/TacticalPrimitives.js';
 
-const ROLE_LABELS: Record<PlayerRole, { title: string; callsign: string }> = {
-  HQ_COMMANDER:       { title: 'Joint Force HQ',         callsign: 'TRIDENT-MAIN'  },
-  LAND_COMMANDER:     { title: 'Land Strike Corps',       callsign: 'BRAVO-LEAD'    },
-  AIR_CONTROLLER:     { title: 'Air Operations / TACDE',  callsign: 'EAGLE-EYE'     },
-  MARITIME_OFFICER:   { title: 'Western Fleet Command',   callsign: 'TRITON-ACT'    },
-  CYBER_EW_SPECIALIST:{ title: 'Cyber & EW Division',     callsign: 'SPECTRE-EW'    },
-  WHITE_CELL_DIRECTOR:{ title: 'White Cell (Director)',   callsign: 'OVERLORD-CTRL' },
-  OBSERVER:           { title: 'Evaluator Observer',      callsign: 'OBSERVER-DS'   },
+const ROLE_CALLSIGNS: Record<PlayerRole, string> = {
+  HQ_COMMANDER: 'TRIDENT-MAIN',
+  LAND_COMMANDER: 'BRAVO-LEAD',
+  AIR_CONTROLLER: 'EAGLE-EYE',
+  MARITIME_OFFICER: 'TRITON-ACT',
+  CYBER_EW_SPECIALIST: 'SPECTRE-EW',
+  WHITE_CELL_DIRECTOR: 'OVERLORD-CTRL',
+  OBSERVER: 'OBSERVER-DS',
 };
-
-const SEED_OFFICERS: UserProfile[] = [
-  { id: 'usr-white-cell', username: 'director', displayName: 'Col. V. Ramanathan (Director)', rank: 'COLONEL', defaultRole: 'WHITE_CELL_DIRECTOR', systemRole: 'INSTRUCTOR' },
-  { id: 'usr-hq-cmd', username: 'hq_cmd', displayName: 'Brig. S. Sengupta (HQ)', rank: 'BRIGADIER', defaultRole: 'HQ_COMMANDER', systemRole: 'TRAINEE' },
-  { id: 'usr-land-cmd', username: 'land_cmd', displayName: 'Lt. Col. A. Rathore (Land)', rank: 'LT_COLONEL', defaultRole: 'LAND_COMMANDER', systemRole: 'TRAINEE' },
-  { id: 'usr-air-ctrl', username: 'air_ctrl', displayName: 'Wg. Cdr. K. Nambiar (Air)', rank: 'WING_COMMANDER', defaultRole: 'AIR_CONTROLLER', systemRole: 'TRAINEE' },
-  { id: 'usr-maritime', username: 'maritime_cmd', displayName: 'Cdr. P. Bhardwaj (Fleet)', rank: 'COMMANDER', defaultRole: 'MARITIME_OFFICER', systemRole: 'TRAINEE' },
-  { id: 'usr-cyber-ew', username: 'cyber_ew', displayName: 'Maj. D. Mukherjee (EW)', rank: 'MAJOR', defaultRole: 'CYBER_EW_SPECIALIST', systemRole: 'TRAINEE' },
-  { id: 'usr-observer', username: 'observer', displayName: 'Col. R. Kaushik (Observer)', rank: 'COLONEL', defaultRole: 'OBSERVER', systemRole: 'OBSERVER' },
-];
 
 export const Header: React.FC = () => {
   const {
-    tacticalState, isConnected, currentRole, setRole,
-    startSimulation, pauseSimulation, stepSimulation,
-    openAAR, soundMuted, toggleSound,
-    openLobbyModal, activeRoom, currentUser, switchOfficer,
+    tacticalState,
+    isConnected,
+    currentRole,
+    startSimulation,
+    pauseSimulation,
+    stepSimulation,
+    completeSimulation,
+    activeSessionId,
+    openAAR,
+    isAAROpen,
+    soundMuted,
+    toggleSound,
+    openLobbyModal,
+    isLobbyModalOpen,
+    activeRoom,
+    currentUser,
     openScenarioLibrary,
+    isScenarioLibraryOpen,
+    openLoginModal,
+    logout,
+    openAdminOps,
+    isAdminOpsOpen,
+    openTrainingHub,
+    isTrainingHubOpen,
+    openBriefing,
+    briefingTarget,
+    isReplayMode,
+    startReplay,
+    exitReplay,
+    authFetch,
+    connectionStatus,
+    networkLatencyMs,
+    lastSyncAt,
+    reconnectAttempt,
+    maxReconnectAttempts,
+    queuedActions,
   } = useSimulation();
 
-  const isRunning  = tacticalState?.status === 'RUNNING';
-  const tick       = tacticalState?.tick ?? 0;
-  const maxTicks   = tacticalState?.maxTicks ?? 600;
-  const pct        = Math.min(100, Math.round((tick / maxTicks) * 100));
-  const scenario   = tacticalState?.scenarioTitle || 'EXERCISE TRIDENT';
+  const { locale, setLocale, verbosity, setVerbosity, motionPref, setMotionPref, t } = useLocale();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const popoverWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSettingsOpen(false);
+        setMobileMenuOpen(false);
+      }
+    };
+    const onDocClick = (e: MouseEvent) => {
+      if (popoverWrapRef.current && !popoverWrapRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onDocKey);
+    window.addEventListener('mousedown', onDocClick);
+    return () => {
+      window.removeEventListener('keydown', onDocKey);
+      window.removeEventListener('mousedown', onDocClick);
+    };
+  }, []);
+
+  const isDirectorOrInstructor =
+    currentRole === 'WHITE_CELL_DIRECTOR' ||
+    currentUser?.systemRole === 'INSTRUCTOR';
+  const isAdmin = currentUser?.systemRole === 'ADMIN';
+  const isObserver = currentRole === 'OBSERVER' || currentUser?.systemRole === 'OBSERVER';
+
+  const status = tacticalState?.status || 'CREATED';
+  const isRunning = status === 'RUNNING';
+  const tick = tacticalState?.tick ?? 0;
+  const maxTicks = tacticalState?.maxTicks ?? 600;
+  const pct = Math.min(100, Math.round((tick / Math.max(1, maxTicks)) * 100));
+  const scenario = tacticalState?.scenarioTitle || 'TRAINING EXERCISE';
+
+  const handleToggleLocale = () => {
+    const next = locale === 'en' ? 'hi' : 'en';
+    void setLocale(next, currentUser ? authFetch : undefined);
+  };
+
+  const handleCycleMotion = () => {
+    const next = motionPref === 'auto' ? 'reduced' : motionPref === 'reduced' ? 'full' : 'auto';
+    setMotionPref(next);
+  };
+
+  const isDashboardActive =
+    !isReplayMode &&
+    !isTrainingHubOpen &&
+    !isScenarioLibraryOpen &&
+    !isLobbyModalOpen &&
+    !isAAROpen &&
+    !isAdminOpsOpen &&
+    !briefingTarget;
+
+  const navItems: Array<{
+    id: string;
+    label: string;
+    icon: React.ReactNode;
+    active: boolean;
+    visible: boolean;
+    onClick: () => void;
+    buttonId?: string;
+  }> = [
+    {
+      id: 'dashboard',
+      label: t('header.dashboard'),
+      icon: <LayoutDashboard size={13} aria-hidden="true" />,
+      active: isDashboardActive,
+      visible: true,
+      onClick: () => {
+        if (isReplayMode) exitReplay();
+        setMobileMenuOpen(false);
+      },
+    },
+    {
+      id: 'training',
+      label: t('header.trainingHub'),
+      icon: <GraduationCap size={13} aria-hidden="true" />,
+      active: isTrainingHubOpen,
+      visible: true,
+      buttonId: 'btn-training-hub',
+      onClick: () => {
+        openTrainingHub('PACKS');
+        setMobileMenuOpen(false);
+      },
+    },
+    {
+      id: 'briefing',
+      label: t('header.briefing'),
+      icon: <FileCheck2 size={13} aria-hidden="true" />,
+      active: Boolean(briefingTarget),
+      visible: !isAdmin || isDirectorOrInstructor,
+      buttonId: 'btn-role-briefing',
+      onClick: () => {
+        openBriefing(activeRoom?.exerciseId || activeRoom?.scenarioId || 'pack-01', activeSessionId || undefined, activeRoom?.id);
+        setMobileMenuOpen(false);
+      },
+    },
+    {
+      id: 'scenarios',
+      label: t('header.scenarios'),
+      icon: <FolderGit2 size={13} aria-hidden="true" />,
+      active: isScenarioLibraryOpen,
+      visible: isDirectorOrInstructor || !isObserver,
+      onClick: () => {
+        openScenarioLibrary();
+        setMobileMenuOpen(false);
+      },
+    },
+    {
+      id: 'lobby',
+      label: activeRoom ? `${t('header.lobby')} [${activeRoom.joinCode}]` : t('header.lobby'),
+      icon: <Users size={13} aria-hidden="true" />,
+      active: isLobbyModalOpen,
+      visible: true,
+      onClick: () => {
+        openLobbyModal();
+        setMobileMenuOpen(false);
+      },
+    },
+    {
+      id: 'replay',
+      label: t('header.replay'),
+      icon: <RotateCcw size={13} aria-hidden="true" />,
+      active: isReplayMode,
+      visible: isDirectorOrInstructor || status === 'COMPLETED',
+      onClick: () => {
+        if (isReplayMode) exitReplay();
+        else void startReplay(activeSessionId || undefined);
+        setMobileMenuOpen(false);
+      },
+    },
+    {
+      id: 'aar',
+      label: t('header.aarDebrief'),
+      icon: <FileText size={13} aria-hidden="true" />,
+      active: isAAROpen,
+      visible: !isAdmin || isDirectorOrInstructor,
+      buttonId: 'btn-aar-debrief',
+      onClick: () => {
+        openAAR();
+        setMobileMenuOpen(false);
+      },
+    },
+  ];
 
   return (
-    <header className="topbar">
-      {/* ── Brand ── */}
-      <div className="topbar-brand">
-        <div className="brand-icon">
-          <Shield size={20} color="#34d399" />
-        </div>
-        <div>
-          <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-            <span className="brand-title">DSSC Multi-Domain Decision Trainer</span>
-            <span className="badge-secret">SECRET // NOFORN</span>
+    <>
+      <header className="cmd-header" role="banner">
+        <div className="cmd-header-top">
+          {/* ── Left: Identity & Current Exercise ── */}
+          <div className="cmd-header-left">
+            <div className="brand-icon" aria-hidden="true">
+              <Shield size={18} color="#34d399" />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
+                <span className="brand-title">{t('header.brandTitle')}</span>
+                <span className="badge-secret">RESTRICTED // DSSC</span>
+              </div>
+              <div className="brand-meta">
+                <span>PS 26248</span>
+                <span className="brand-inst-hide" aria-hidden="true">·</span>
+                <span className="brand-inst-hide badge-green">{t('header.institutionTag')}</span>
+                <span aria-hidden="true">·</span>
+                <span className="badge-cyan" title={scenario}>{scenario}</span>
+                <StatusBadge tone={isRunning ? 'live' : status === 'COMPLETED' ? 'info' : 'neutral'}>
+                  {status}
+                </StatusBadge>
+              </div>
+            </div>
           </div>
-          <div className="brand-meta">
-            <span>Problem Statement PS 26248</span>
-            <span>•</span>
-            <span className="badge-green">DSSC WELLINGTON</span>
-            <span>•</span>
-            <span className="badge-cyan">{scenario}</span>
-            {activeRoom && (
+
+          {/* ── Center: Live Telemetry & Staff Quick Controls ── */}
+          <div className="ticker-pill" aria-label={t('header.tickLabel')}>
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: 5 }}
+              title={
+                lastSyncAt
+                  ? `Application Server Link · Last Sync: ${new Date(lastSyncAt).toLocaleTimeString()}${networkLatencyMs ? ` · RTT ${networkLatencyMs}ms` : ''}`
+                  : 'Application Server WebSocket Link'
+              }
+            >
+              <div
+                className={`live-dot ${
+                  isConnected
+                    ? 'live-dot--online'
+                    : connectionStatus === 'RECONNECTING'
+                    ? 'live-dot--reconnecting'
+                    : 'live-dot--offline'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="tick-label">
+                {isConnected
+                  ? `${t('header.datalinkLive')}${networkLatencyMs !== null && networkLatencyMs !== undefined ? ` (${networkLatencyMs}ms)` : ''}`
+                  : connectionStatus === 'RECONNECTING'
+                  ? `RECONNECTING (${reconnectAttempt || 1}/${maxReconnectAttempts || 8})`
+                  : connectionStatus === 'SERVER_UNAVAILABLE'
+                  ? 'SERVER UNAVAILABLE'
+                  : t('header.datalinkOffline')}
+              </span>
+              {queuedActions && queuedActions.filter((q) => q.status === 'QUEUED_LOCAL').length > 0 && (
+                <StatusBadge tone="warn">
+                  QUEUE: {queuedActions.filter((q) => q.status === 'QUEUED_LOCAL').length}
+                </StatusBadge>
+              )}
+            </div>
+
+            <div className="ticker-divider" aria-hidden="true" />
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="tick-label">{t('header.tickLabel')}</span>
+              <span className="tick-value">
+                {String(tick).padStart(4, '0')}/{maxTicks}
+              </span>
+              <div className="tick-bar-outer" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                <div className="tick-bar-inner" style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+
+            {isDirectorOrInstructor && (
               <>
-                <span>•</span>
-                <span className="badge-amber" style={{ cursor: 'pointer' }} onClick={openLobbyModal}>
-                  ROOM: {activeRoom.joinCode}
-                </span>
+                <div className="ticker-divider" aria-hidden="true" />
+                <div className="ctrl-group">
+                  {isRunning ? (
+                    <button type="button" onClick={pauseSimulation} className="btn btn--pause" title={t('header.pause')} aria-label={t('header.pause')}>
+                      <Pause size={12} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button type="button" onClick={startSimulation} className="btn btn--execute" title={t('header.execute')} aria-label={t('header.execute')}>
+                      <Play size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={stepSimulation}
+                    className="btn btn--icon"
+                    title={t('header.step')}
+                    aria-label={t('header.step')}
+                  >
+                    <StepForward size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-complete-exercise"
+                    onClick={() => completeSimulation().then(() => openTrainingHub('ASSESSMENT')).catch(() => {})}
+                    className="btn btn--tactical"
+                    title={t('header.completeExercise')}
+                    style={{ padding: '4px 8px' }}
+                  >
+                    <CheckCircle2 size={12} aria-hidden="true" />
+                    <span>{t('header.completeExercise')}</span>
+                  </button>
+                </div>
               </>
             )}
           </div>
-        </div>
-      </div>
 
-      {/* ── Ticker pill ── */}
-      <div className="ticker-pill">
-        {/* Connection status */}
-        <div style={{ display:'flex', alignItems:'center', gap:6 }}>
-          <div className={`live-dot ${isConnected ? 'live-dot--online' : 'live-dot--offline'}`} />
-          <span className="tick-label">{isConnected ? 'LIVE DATALINK' : 'DISCONNECTED'}</span>
-        </div>
+          {/* ── Right: Account Pill (Never Clipped), Admin & Accessibility Settings Popover ── */}
+          <div className="cmd-header-right" ref={popoverWrapRef}>
+            {isAdmin && (
+              <button
+                type="button"
+                id="btn-admin-ops"
+                onClick={openAdminOps}
+                className="btn btn--pause"
+                title={t('admin.title')}
+              >
+                <ShieldAlert size={13} aria-hidden="true" />
+                <span>{t('header.adminOps')}</span>
+              </button>
+            )}
 
-        <div className="ticker-divider" />
+            {/* Full, non-truncated user identity & assigned station role */}
+            <button
+              type="button"
+              onClick={openLoginModal}
+              className="user-pill"
+              title={`${t('header.stationRoleLabel')}: ${t(`roles.${currentRole}`)}`}
+            >
+              <User size={13} color="var(--cyan-bright)" aria-hidden="true" />
+              <span>{currentUser ? currentUser.displayName : t('header.signIn')}</span>
+              <StatusBadge tone="info">{ROLE_CALLSIGNS[currentRole] || currentRole}</StatusBadge>
+            </button>
 
-        {/* Tick counter */}
-        <div style={{ display:'flex', alignItems:'center', gap:6 }}>
-          <span className="tick-label">TICK:</span>
-          <span className="tick-value">{String(tick).padStart(4,'0')} / {maxTicks}</span>
-          <div className="tick-bar-outer">
-            <div className="tick-bar-inner" style={{ width: `${pct}%` }} />
+            {/* Compact Accessibility & Audio Settings Trigger */}
+            <button
+              id="btn-settings-menu"
+              type="button"
+              className="btn btn--icon"
+              aria-expanded={settingsOpen}
+              aria-haspopup="true"
+              aria-label={t('header.settings')}
+              title={t('header.settings')}
+              onClick={() => setSettingsOpen((o) => !o)}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+
+            {currentUser && (
+              <button
+                id="btn-logout"
+                type="button"
+                onClick={logout}
+                className="btn btn--icon"
+                title={t('header.logout')}
+                aria-label={t('header.logout')}
+                style={{ borderColor: 'rgba(248, 113, 113, 0.4)', color: 'var(--red-bright)' }}
+              >
+                <LogOut size={13} aria-hidden="true" />
+              </button>
+            )}
+
+            {/* Mobile/Tablet Drawer Trigger (shown on <=1024px) */}
+            <button
+              id="btn-mobile-nav"
+              type="button"
+              className="btn btn--icon mobile-menu-trigger"
+              aria-label={t('header.menu')}
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((v) => !v)}
+            >
+              <Menu size={16} aria-hidden="true" />
+            </button>
+
+            {/* Settings Popover (keeps accessible controls always in DOM without crowding header) */}
+            <div
+              className="cmd-popover"
+              role="region"
+              aria-label={t('header.settings')}
+              hidden={!settingsOpen}
+              style={{ display: settingsOpen ? 'flex' : 'none' }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)', paddingBottom: 6 }}>
+                <span className="form-label" style={{ margin: 0 }}>{t('header.settings')}</span>
+                <button type="button" className="modal-close" onClick={() => setSettingsOpen(false)} aria-label={t('common.close')}>
+                  ✕
+                </button>
+              </div>
+
+              <button
+                type="button"
+                id="btn-lang-toggle"
+                onClick={handleToggleLocale}
+                className="btn btn--tactical"
+                aria-label={t('a11y.languageLabel')}
+                style={{ justifyContent: 'space-between', width: '100%' }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Languages size={13} aria-hidden="true" /> {t('a11y.languageLabel')}
+                </span>
+                <strong>{locale === 'en' ? 'EN / हिंदी' : 'हिंदी / EN'}</strong>
+              </button>
+
+              <div className="form-field">
+                <label htmlFor="select-a11y-verbosity" className="form-label">
+                  {t('a11y.verbosityLabel')}
+                </label>
+                <select
+                  id="select-a11y-verbosity"
+                  aria-label={t('a11y.verbosityLabel')}
+                  value={verbosity}
+                  onChange={(e) => setVerbosity(e.target.value as any)}
+                  className="form-select w-full"
+                >
+                  <option value="ALL">{t('a11y.verbosityAll')}</option>
+                  <option value="IMPORTANT_ONLY">{t('a11y.verbosityImportant')}</option>
+                  <option value="MINIMAL">{t('a11y.verbosityMinimal')}</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                id="btn-motion-toggle"
+                onClick={handleCycleMotion}
+                className="btn"
+                aria-label={t('a11y.reducedMotionLabel')}
+                style={{ justifyContent: 'space-between', width: '100%' }}
+              >
+                <span>{t('a11y.reducedMotionLabel')}</span>
+                <strong>{motionPref === 'reduced' ? t('a11y.motionReduced') : motionPref === 'full' ? t('a11y.motionFull') : t('a11y.motionAuto')}</strong>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleSound}
+                className="btn"
+                style={{ justifyContent: 'space-between', width: '100%' }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {soundMuted ? <VolumeX size={13} aria-hidden="true" /> : <Volume2 size={13} aria-hidden="true" />}
+                  {soundMuted ? t('header.soundMute') : t('header.soundUnmute')}
+                </span>
+                <strong>{soundMuted ? 'OFF' : 'ON'}</strong>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="ticker-divider" />
-
-        {/* Sim controls */}
-        <div className="ctrl-group">
-          {isRunning ? (
-            <button onClick={pauseSimulation} className="btn btn--pause" title="Pause Simulation">
-              <Pause size={12} /> PAUSE
-            </button>
-          ) : (
-            <button onClick={startSimulation} className="btn btn--execute" title="Start Simulation">
-              <Play size={12} /> EXECUTE
-            </button>
-          )}
-          <button onClick={stepSimulation} className="btn btn--icon" title="Step Single Tick">
-            <StepForward size={13} />
-          </button>
-        </div>
-      </div>
-
-      {/* ── Right controls ── */}
-      <div className="ctrl-group">
-        {/* Officer Switcher (Authentication) */}
-        <div className="role-select-wrap" title="Authenticated Officer Profile">
-          <User size={12} color="var(--amber-bright)" />
-          <select
-            className="role-select"
-            value={currentUser?.id || 'usr-white-cell'}
-            onChange={(e) => {
-              const selected = SEED_OFFICERS.find((o) => o.id === e.target.value);
-              if (selected) switchOfficer(selected);
-            }}
-            style={{ maxWidth: 170 }}
-          >
-            {SEED_OFFICERS.map((officer) => (
-              <option key={officer.id} value={officer.id}>
-                {officer.displayName}
-              </option>
+        {/* ── Secondary Clean C2 Navigation Rail (Desktop >=1025px, Zero Clipping) ── */}
+        <nav className="cmd-nav" aria-label="Primary C2 Navigation">
+          {navItems
+            .filter((n) => n.visible)
+            .map((item) => (
+              <button
+                key={item.id}
+                id={item.buttonId}
+                type="button"
+                onClick={item.onClick}
+                className={`cmd-nav-item${item.active ? ' cmd-nav-item--active' : ''}`}
+                title={item.label}
+                aria-current={item.active ? 'page' : undefined}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
             ))}
-          </select>
-        </div>
+        </nav>
+      </header>
 
-        {/* Tactical Role View Selector */}
-        <div className="role-select-wrap">
-          <Layers size={12} color="var(--text-muted)" />
-          <select
-            className="role-select"
-            value={currentRole}
-            onChange={(e) => setRole(e.target.value as PlayerRole)}
+      {/* ── Responsive Mobile & Tablet Navigation Drawer ── */}
+      {mobileMenuOpen && (
+        <div className="mobile-drawer-backdrop" onClick={() => setMobileMenuOpen(false)}>
+          <nav
+            className="mobile-drawer"
+            aria-label={t('header.menu')}
+            onClick={(e) => e.stopPropagation()}
           >
-            {(Object.entries(ROLE_LABELS) as [PlayerRole, { title: string; callsign: string }][]).map(([key, val]) => (
-              <option key={key} value={key}>
-                {val.title} ({val.callsign})
-              </option>
-            ))}
-          </select>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)', paddingBottom: 10 }}>
+              <span className="brand-title">{t('header.menu')}</span>
+              <button type="button" className="modal-close" onClick={() => setMobileMenuOpen(false)} aria-label={t('common.close')}>
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+            {navItems
+              .filter((n) => n.visible)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  className={`btn${item.active ? ' btn--tactical' : ''}`}
+                  style={{ width: '100%', justifyContent: 'flex-start', padding: '10px 12px', fontSize: 12 }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <button
+                type="button"
+                onClick={handleToggleLocale}
+                className="btn btn--tactical"
+                style={{ width: '100%', justifyContent: 'space-between', padding: '8px 12px' }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Languages size={13} aria-hidden="true" /> {t('a11y.languageLabel')}
+                </span>
+                <strong>{locale === 'en' ? 'EN / हिंदी' : 'हिंदी / EN'}</strong>
+              </button>
+            </div>
+          </nav>
         </div>
-
-        {/* Scenario Library Button */}
-        <button
-          onClick={openScenarioLibrary}
-          className="btn btn--tactical"
-          title="Tactical Scenario Library & Builder (DSSC Directing Staff)"
-          style={{ borderColor: 'rgba(6,182,212,0.4)', color: 'var(--cyan-bright)' }}
-        >
-          <FolderGit2 size={12} />
-          SCENARIOS
-        </button>
-
-        {/* Lobby Button */}
-        <button
-          onClick={openLobbyModal}
-          className="btn btn--tactical"
-          title="Multiplayer Exercise Lobby"
-          style={activeRoom ? { borderColor: 'var(--amber-bright)', color: 'var(--amber-bright)' } : {}}
-        >
-          <Users size={12} />
-          LOBBY {activeRoom ? `[${activeRoom.joinCode}]` : ''}
-        </button>
-
-        {/* Sound toggle */}
-        <button
-          onClick={toggleSound}
-          className="btn btn--icon"
-          title={soundMuted ? 'Sound Muted' : 'Sound On'}
-          style={soundMuted ? { borderColor:'rgba(239,68,68,0.5)', color:'var(--red-bright)' } : {}}
-        >
-          {soundMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-        </button>
-
-        {/* AAR Debrief */}
-        <button id="btn-aar-debrief" onClick={openAAR} className="btn btn--aar" style={{ flexShrink: 0, fontWeight: 700 }}>
-          <FileText size={12} /> AAR DEBRIEF
-        </button>
-      </div>
-    </header>
+      )}
+    </>
   );
 };

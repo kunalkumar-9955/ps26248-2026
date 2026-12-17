@@ -59,6 +59,7 @@ export class ScoringEngine {
     totalTicks: number,
     paceUsageCount: number,
     emconViolations: number,
+    assetLossRate = 0,
   ): PlayerScoreResult {
     // ── Process Scores ────────────────────────────────────────────────────
 
@@ -152,7 +153,7 @@ export class ScoringEngine {
     const time = Math.max(0, 1 - totalTicks / (timeWeight * 3600));
     const casualties = Math.max(0, 1 - casualtyRate);
     const fratricide = fratricides === 0 ? 1 : Math.max(0, 1 - fratricides * 0.3);
-    const assetLoss = 0.7; // TODO: track asset loss
+    const assetLoss = Math.max(0, Math.min(1, 1 - assetLossRate));
 
     const wo = this.rubric.outcomeWeights as any || {};
     const outcomeComposite =

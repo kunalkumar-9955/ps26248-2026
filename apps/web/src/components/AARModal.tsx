@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useSimulation } from '../context/SimulationContext.js';
+import { useLocale } from '../context/LocaleContext.js';
 import {
   Award, X, Shield, Download, Printer, FileSpreadsheet, RotateCcw,
   User, Users, Clock, Radio, Eye, Activity, CheckCircle, AlertTriangle,
-  MessageSquare, Plus, FileText, ChevronRight
+  MessageSquare, Plus, FileText, ChevronRight, GraduationCap, Sliders
 } from 'lucide-react';
 
 const ScoreRow: React.FC<{ label: string; value: any; color?: string }> = ({ label, value, color = 'var(--cyan-bright)' }) => (
@@ -23,14 +24,17 @@ type TabType =
   | 'SA_PROBES'
   | 'DIAGNOSIS'
   | 'ANNOTATIONS'
+  | 'ADAPTIVE'
   | 'EXPORT';
 
 export const AARModal: React.FC = () => {
-  const { isAAROpen, closeAAR, aarReport, startReplay, seekReplay, currentUser, authFetch } = useSimulation();
+  const { isAAROpen, closeAAR, aarReport, startReplay, seekReplay, currentUser, authFetch, openTrainingHub } = useSimulation();
+  const { t } = useLocale();
   const [activeTab, setActiveTab] = useState<TabType>('OVERVIEW');
   const [selectedDecisionId, setSelectedDecisionId] = useState<string | null>(null);
   const [decisionReconstruction, setDecisionReconstruction] = useState<any | null>(null);
   const [isLoadingDecision, setIsLoadingDecision] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Annotations state
   const [annotations, setAnnotations] = useState<any[]>([]);
@@ -63,29 +67,70 @@ export const AARModal: React.FC = () => {
       .finally(() => setIsLoadingDecision(false));
   }, [selectedDecisionId, aarReport?.sessionId]);
 
+  useEffect(() => {
+    if (!isAAROpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeAAR();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAAROpen, closeAAR]);
+
   if (!isAAROpen || !aarReport) return null;
 
   const { scores, messageTelemetry, decisions, diagnoses, dsscAssessment, individualMetrics, processOutcomeEvaluation, situationAwareness, teamPerformance, communicationReview, decisionTimeline } = aarReport;
 
-  const isInstructor = currentUser?.systemRole === 'INSTRUCTOR' || currentUser?.systemRole === 'ADMIN' || currentUser?.defaultRole === 'WHITE_CELL_DIRECTOR';
+  const isInstructor = currentUser?.systemRole === 'INSTRUCTOR' || currentUser?.defaultRole === 'WHITE_CELL_DIRECTOR';
 
-  const handleDownload = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(aarReport, null, 2));
-    const a = document.createElement('a');
-    a.setAttribute('href', dataStr);
-    a.setAttribute('download', `DSSC_AAR_${aarReport.sessionId}.json`);
-    a.click();
+  const handleDownload = async () => {
+    setExportError(null);
+    try {
+      const res = await authFetch(`/api/aar/${aarReport.sessionId}/json`);
+      if (!res.ok) throw new Error('JSON export rejected');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.setAttribute('href', url);
+      a.setAttribute('download', `DSSC_AAR_${aarReport.sessionId}.json`);
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setExportError(t('aar.exportFailed'));
+    }
   };
 
-  const handleDownloadCSV = () => {
-    const a = document.createElement('a');
-    a.setAttribute('href', `/api/aar/${aarReport.sessionId}/csv`);
-    a.setAttribute('download', `DSSC_AAR_${aarReport.sessionId}.csv`);
-    a.click();
+  const handleDownloadCSV = async () => {
+    setExportError(null);
+    try {
+      const res = await authFetch(`/api/aar/${aarReport.sessionId}/csv`);
+      if (!res.ok) throw new Error('CSV export rejected');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.setAttribute('href', url);
+      a.setAttribute('download', `DSSC_AAR_${aarReport.sessionId}.csv`);
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setExportError(t('aar.exportFailed'));
+    }
   };
 
-  const handlePrint = () => {
-    window.open(`/api/aar/${aarReport.sessionId}/print`, '_blank');
+  const handlePrint = async () => {
+    setExportError(null);
+    try {
+      const res = await authFetch(`/api/aar/${aarReport.sessionId}/print`);
+      if (!res.ok) throw new Error('Print export rejected');
+      const html = await res.text();
+      const win = window.open('', '_blank');
+      if (win) {
+        win.document.open();
+        win.document.write(html);
+        win.document.close();
+      }
+    } catch (err) {
+      setExportError(t('aar.exportFailed'));
+    }
   };
 
   const handleJumpToReplay = async (tick: number) => {
@@ -121,7 +166,7 @@ export const AARModal: React.FC = () => {
     }
   };
 
-  const composite = scores?.composite ?? 88;
+  const composite = scores?.composite ?? 0;
   const scoreColor = composite >= 85 ? 'var(--green-bright)' : composite >= 70 ? 'var(--amber-bright)' : 'var(--red-bright)';
   const gradeText = composite >= 85 ? 'QUALIFIED WITH DISTINCTION' : composite >= 70 ? 'QUALIFIED' : 'REMEDIATION REQUIRED';
 
@@ -135,43 +180,69 @@ export const AARModal: React.FC = () => {
     { id: 'SA_PROBES', label: 'Situation Awareness', icon: Eye },
     { id: 'DIAGNOSIS', label: 'Diagnosis Review', icon: AlertTriangle },
     { id: 'ANNOTATIONS', label: 'Annotations', icon: MessageSquare },
+    { id: 'ADAPTIVE', label: t('adaptive.aarAdaptiveTab'), icon: Sliders },
     { id: 'EXPORT', label: 'Export Dossier', icon: FileSpreadsheet },
   ];
 
   return (
     <div className="modal-backdrop" style={{ zIndex: 1200 }}>
-      <div className="modal-box" style={{ width: '95vw', maxWidth: 1250, height: '90vh', display: 'flex', flexDirection: 'column' }}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="aar-modal-title"
+        className="modal-box"
+        style={{ width: '95vw', maxWidth: 1250, height: '90vh', display: 'flex', flexDirection: 'column' }}
+      >
         {/* Header */}
-        <div className="modal-header" style={{ padding: '10px 18px', background: 'rgba(5, 10, 20, 0.95)', borderBottom: '1px solid var(--border)' }}>
+        <div className="modal-header" style={{ padding: '10px 18px', background: 'rgba(5, 10, 20, 0.95)', borderBottom: '1px solid var(--border)', flexWrap: 'wrap', gap: 8 }}>
           <div className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Award size={20} color="var(--cyan-bright)" />
-            <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 16, letterSpacing: '0.05em' }}>
-              AFTER ACTION REVIEW &amp; DEBRIEFING DOSSIER
-            </span>
+            <Award size={20} color="var(--cyan-bright)" aria-hidden="true" />
+            <h2 id="aar-modal-title" style={{ fontFamily: 'var(--font-tactical)', fontSize: 16, letterSpacing: '0.05em', margin: 0 }}>
+              {t('aar.title')}
+            </h2>
             <span style={{
               fontFamily: 'var(--font-mono)', fontSize: 10, fontWeight: 700,
               background: 'rgba(6,182,212,0.15)', border: '1px solid rgba(6,182,212,0.4)',
               color: 'var(--cyan-bright)', padding: '2px 8px', borderRadius: 3, letterSpacing: '0.1em',
             }}>
-              DSSC 2026 // RESTRICTED
+              {t('aar.classificationBadge')}
             </span>
           </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
+              type="button"
+              onClick={() => {
+                closeAAR();
+                openTrainingHub('ASSESSMENT');
+              }}
+              className="btn btn--tactical"
+              title={t('aar.trainingAssessmentBtn')}
+              style={{ fontSize: 11 }}
+            >
+              <GraduationCap size={12} aria-hidden="true" /> {t('aar.trainingAssessmentBtn')}
+            </button>
+            <button
+              type="button"
               onClick={() => handleJumpToReplay(0)}
               className="btn"
-              title="Launch Interactive Historical Replay Scrubber"
+              title={t('aar.replayBtn')}
               style={{ background: 'rgba(245,158,11,0.15)', borderColor: 'rgba(245,158,11,0.5)', color: 'var(--amber-bright)', fontSize: 11 }}
             >
-              <RotateCcw size={12} /> REPLAY TIMELINE
+              <RotateCcw size={12} aria-hidden="true" /> {t('aar.replayBtn')}
             </button>
-            <button onClick={handleDownload} className="btn" title="Download JSON" style={{ fontSize: 11 }}><Download size={12} /> JSON</button>
-            <button onClick={handleDownloadCSV} className="btn" title="Download CSV" style={{ fontSize: 11 }}><FileSpreadsheet size={12} /> CSV</button>
-            <button onClick={handlePrint} className="btn" title="Print PDF" style={{ fontSize: 11 }}><Printer size={12} /> PRINT</button>
-            <button onClick={closeAAR} className="modal-close"><X size={18} /></button>
+            <button type="button" onClick={handleDownload} className="btn" title={t('aar.jsonBtn')} style={{ fontSize: 11 }}><Download size={12} aria-hidden="true" /> {t('aar.jsonBtn')}</button>
+            <button type="button" onClick={handleDownloadCSV} className="btn" title={t('aar.csvBtn')} style={{ fontSize: 11 }}><FileSpreadsheet size={12} aria-hidden="true" /> {t('aar.csvBtn')}</button>
+            <button type="button" onClick={handlePrint} className="btn" title={t('aar.printBtn')} style={{ fontSize: 11 }}><Printer size={12} aria-hidden="true" /> {t('aar.printBtn')}</button>
+            <button type="button" onClick={closeAAR} className="modal-close" aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
           </div>
         </div>
+
+        {exportError && (
+          <div role="alert" style={{ padding: '6px 18px', background: 'rgba(239,68,68,0.16)', borderBottom: '1px solid var(--red)', color: 'var(--red-bright)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+            {exportError}
+          </div>
+        )}
 
         {/* Sub-header meta */}
         <div style={{
@@ -187,12 +258,12 @@ export const AARModal: React.FC = () => {
           </div>
           <div>
             SCHEMA: <span style={{ color: 'var(--amber-bright)' }}>{aarReport.schemaVersion || 'ps26248-aar-v2.0'}</span> &nbsp;•&nbsp;
-            EVALUATOR: <span style={{ color: 'var(--green-bright)' }}>COL. V. RAMANATHAN (DIRECTOR)</span>
+            EVALUATOR: <span style={{ color: 'var(--green-bright)' }}>{aarReport.evaluatorName || aarReport.evaluatingAuthority || 'DSSC Directing Staff'}</span>
           </div>
         </div>
 
         {/* 10-Tab Navigation Bar */}
-        <div style={{
+        <div role="tablist" aria-label={t('aar.title')} style={{
           display: 'flex', gap: 4, background: 'rgba(4, 8, 16, 0.95)',
           padding: '6px 18px', borderBottom: '1px solid var(--border)', overflowX: 'auto',
         }}>
@@ -201,6 +272,9 @@ export const AARModal: React.FC = () => {
             const isActive = activeTab === item.id;
             return (
               <button
+                type="button"
+                role="tab"
+                aria-selected={isActive}
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
                 style={{
@@ -227,24 +301,24 @@ export const AARModal: React.FC = () => {
           {activeTab === 'OVERVIEW' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               {/* Score Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
                 {/* Composite */}
                 <div style={{
                   background: 'rgba(11,19,34,0.9)', border: `1px solid ${scoreColor}55`,
                   borderRadius: 'var(--radius)', padding: 14, display: 'flex', flexDirection: 'column',
                 }}>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: scoreColor, letterSpacing: '0.1em', marginBottom: 4 }}>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: scoreColor, letterSpacing: '0.1em', marginBottom: 4 }}>
                     OVERALL EVALUATION
                   </div>
                   <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 34, fontWeight: 700, color: scoreColor }}>
                     {composite}<span style={{ fontSize: 18, opacity: 0.6 }}>/100</span>
                   </div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)', marginTop: 2 }}>
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
                     COMPOSITE PERFORMANCE INDEX
                   </div>
                   <div style={{
                     marginTop: 'auto', paddingTop: 10,
-                    fontFamily: 'var(--font-mono)', fontSize: 9,
+                    fontFamily: 'var(--font-mono)', fontSize: 11,
                     background: `${scoreColor}18`, border: `1px solid ${scoreColor}40`,
                     borderRadius: 3, padding: '4px 8px', color: scoreColor, textAlign: 'center',
                   }}>
@@ -258,14 +332,14 @@ export const AARModal: React.FC = () => {
                   borderRadius: 'var(--radius)', padding: 14,
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 4 }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--green-bright)', letterSpacing: '0.1em' }}>PROCESS SCORE</span>
-                    <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 22, fontWeight: 700, color: 'var(--green-bright)' }}>{scores?.process?.total ?? 85}%</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--green-bright)', letterSpacing: '0.1em' }}>PROCESS SCORE</span>
+                    <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 22, fontWeight: 700, color: 'var(--green-bright)' }}>{scores?.process?.total ?? 0}%</span>
                   </div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)', marginBottom: 8 }}>Friction Decision-Making</div>
-                  <ScoreRow label="Decision Latency" value={`${scores?.process?.decisionLatency ?? 82}%`} color="var(--green-bright)" />
-                  <ScoreRow label="Info Verification" value={`${scores?.process?.informationVerification ?? 88}%`} color="var(--green-bright)" />
-                  <ScoreRow label="PACE Adherence" value={`${scores?.process?.protocolAdherence ?? 90}%`} color="var(--green-bright)" />
-                  <ScoreRow label="Diagnosis Accuracy" value={`${scores?.process?.diagnosisAccuracy ?? 84}%`} color="var(--green-bright)" />
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>Friction Decision-Making</div>
+                  <ScoreRow label="Decision Latency" value={`${scores?.process?.decisionLatency ?? 0}%`} color="var(--green-bright)" />
+                  <ScoreRow label="Info Verification" value={`${scores?.process?.informationVerification ?? 0}%`} color="var(--green-bright)" />
+                  <ScoreRow label="PACE Adherence" value={`${scores?.process?.protocolAdherence ?? 0}%`} color="var(--green-bright)" />
+                  <ScoreRow label="Diagnosis Accuracy" value={`${scores?.process?.diagnosisAccuracy ?? 0}%`} color="var(--green-bright)" />
                 </div>
 
                 {/* Outcome Score */}
@@ -274,20 +348,20 @@ export const AARModal: React.FC = () => {
                   borderRadius: 'var(--radius)', padding: 14,
                 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 4 }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: '#93c5fd', letterSpacing: '0.1em' }}>OUTCOME SCORE</span>
-                    <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 22, fontWeight: 700, color: '#93c5fd' }}>{scores?.outcome?.total ?? 91}%</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: '#93c5fd', letterSpacing: '0.1em' }}>OUTCOME SCORE</span>
+                    <span style={{ fontFamily: 'var(--font-tactical)', fontSize: 22, fontWeight: 700, color: '#93c5fd' }}>{scores?.outcome?.total ?? 0}%</span>
                   </div>
-                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)', marginBottom: 8 }}>Tactical Mission Execution</div>
-                  <ScoreRow label="Objectives Met" value={`${scores?.outcome?.missionObjectives ?? 94}%`} color="#93c5fd" />
-                  <ScoreRow label="Force Preservation" value={`${scores?.outcome?.forcePreservation ?? 89}%`} color="#93c5fd" />
-                  <ScoreRow label="Collateral Control" value={`${scores?.outcome?.collateralDamage ?? 95}%`} color="#93c5fd" />
-                  <ScoreRow label="Time Efficiency" value={`${scores?.outcome?.timeEfficiency ?? 86}%`} color="#93c5fd" />
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 }}>Tactical Mission Execution</div>
+                  <ScoreRow label="Objectives Met" value={`${scores?.outcome?.missionObjectives ?? 0}%`} color="#93c5fd" />
+                  <ScoreRow label="Force Preservation" value={`${scores?.outcome?.forcePreservation ?? 0}%`} color="#93c5fd" />
+                  <ScoreRow label="Collateral Control" value={`${scores?.outcome?.collateralDamage ?? 0}%`} color="#93c5fd" />
+                  <ScoreRow label="Time Efficiency" value={`${scores?.outcome?.timeEfficiency ?? 0}%`} color="#93c5fd" />
                 </div>
               </div>
 
               {/* Signal Telemetry */}
               <div style={{
-                display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10,
+                display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10,
                 background: 'rgba(11,19,34,0.7)', border: '1px solid var(--border)',
                 borderRadius: 'var(--radius)', padding: 14, textAlign: 'center',
               }}>
@@ -298,7 +372,7 @@ export const AARModal: React.FC = () => {
                   { label: 'DROPPED (LOS CUT)', val: messageTelemetry?.dropped || 0, color: 'var(--red-bright)' },
                 ].map(({ label, val, color }) => (
                   <div key={label}>
-                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)', marginBottom: 4 }}>{label}</div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>{label}</div>
                     <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 26, fontWeight: 700, color }}>{val}</div>
                   </div>
                 ))}
@@ -370,7 +444,7 @@ export const AARModal: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         <span style={{
-                          fontFamily: 'var(--font-mono)', fontSize: 9, padding: '2px 6px', borderRadius: 3,
+                          fontFamily: 'var(--font-mono)', fontSize: 11, padding: '2px 6px', borderRadius: 3,
                           background: m.status === 'AVAILABLE' ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)',
                           color: m.status === 'AVAILABLE' ? 'var(--green-bright)' : 'var(--red-bright)',
                           border: `1px solid ${m.status === 'AVAILABLE' ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'}`,
@@ -393,6 +467,14 @@ export const AARModal: React.FC = () => {
                       </div>
                       <div>
                         <strong>Data Bounds:</strong> {m.numerator !== null ? `N=${m.numerator} / D=${m.denominator}` : 'N/A'} &nbsp;|&nbsp; Range: {m.timeRange}
+                      </div>
+                      <div>
+                        <strong>Provenance:</strong> Calc {m.calculationVersion || 'v2.1'} · Sources ({m.sourceRecordCount ?? 0}) · Scenario v{m.scenarioVersion ?? 1}
+                        {m.curriculumVersion ? ` · Curr v${m.curriculumVersion}` : ''}
+                        {m.adaptationPolicyVersion ? ` · Adaptive ${m.adaptationPolicyVersion}` : ''}
+                      </div>
+                      <div>
+                        <strong>Missing Data Rule:</strong> {m.missingDataTreatment || 'UNAVAILABLE when source denominator is 0.'}
                       </div>
                     </div>
 
@@ -558,7 +640,7 @@ export const AARModal: React.FC = () => {
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                           <span style={{
-                            fontFamily: 'var(--font-mono)', fontSize: 9, padding: '2px 6px', borderRadius: 3,
+                            fontFamily: 'var(--font-mono)', fontSize: 11, padding: '2px 6px', borderRadius: 3,
                             background: item.type === 'DECISION' ? 'rgba(6,182,212,0.2)' : item.type === 'DIAGNOSIS' ? 'rgba(245,158,11,0.2)' : 'rgba(16,185,129,0.2)',
                             color: item.type === 'DECISION' ? 'var(--cyan-bright)' : item.type === 'DIAGNOSIS' ? 'var(--amber-bright)' : 'var(--green-bright)',
                           }}>
@@ -684,7 +766,7 @@ export const AARModal: React.FC = () => {
                       borderRadius: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                     }}>
                       <div>
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--red-bright)', fontWeight: 700 }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--red-bright)', fontWeight: 700 }}>
                           TICK {item.tick}
                         </span>
                         <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 12, color: 'var(--text-bright)' }}>
@@ -720,27 +802,27 @@ export const AARModal: React.FC = () => {
                     SAGAT Freeze-Frame Situation Awareness Evaluation
                   </div>
                   <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 18, color: 'var(--green-bright)', fontWeight: 700 }}>
-                    OVERALL SA ACCURACY: {situationAwareness?.overallAccuracyPct || 85}%
+                    OVERALL SA ACCURACY: {(situationAwareness?.totalProbesAdministered ?? 0) > 0 ? `${situationAwareness?.overallAccuracyPct ?? 0}%` : 'N/A'}
                   </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 14 }}>
                   <div style={{ background: 'rgba(5,10,20,0.6)', padding: 10, borderRadius: 4, textAlign: 'center' }}>
-                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>LEVEL 1: PERCEPTION</div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>LEVEL 1: PERCEPTION</div>
                     <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 20, color: 'var(--cyan-bright)', fontWeight: 700 }}>
-                      {situationAwareness?.accuracyByLevel?.level1?.avg || 90}%
+                      {(situationAwareness?.accuracyByLevel?.level1?.count ?? 0) > 0 ? `${situationAwareness.accuracyByLevel.level1.avg}%` : 'N/A'}
                     </div>
                   </div>
                   <div style={{ background: 'rgba(5,10,20,0.6)', padding: 10, borderRadius: 4, textAlign: 'center' }}>
-                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>LEVEL 2: COMPREHENSION</div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>LEVEL 2: COMPREHENSION</div>
                     <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 20, color: 'var(--cyan-bright)', fontWeight: 700 }}>
-                      {situationAwareness?.accuracyByLevel?.level2?.avg || 82}%
+                      {(situationAwareness?.accuracyByLevel?.level2?.count ?? 0) > 0 ? `${situationAwareness.accuracyByLevel.level2.avg}%` : 'N/A'}
                     </div>
                   </div>
                   <div style={{ background: 'rgba(5,10,20,0.6)', padding: 10, borderRadius: 4, textAlign: 'center' }}>
-                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 9, color: 'var(--text-muted)' }}>LEVEL 3: PROJECTION</div>
+                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>LEVEL 3: PROJECTION</div>
                     <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 20, color: 'var(--cyan-bright)', fontWeight: 700 }}>
-                      {situationAwareness?.accuracyByLevel?.level3?.avg || 78}%
+                      {(situationAwareness?.accuracyByLevel?.level3?.count ?? 0) > 0 ? `${situationAwareness.accuracyByLevel.level3.avg}%` : 'N/A'}
                     </div>
                   </div>
                 </div>
@@ -938,7 +1020,7 @@ export const AARModal: React.FC = () => {
                   Generate immutable, authenticated after-action review records for student officer portfolios and Directing Staff assessment records. All exports are generated directly from local SQLite simulation events without external cloud calls.
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
                   <div style={{ background: 'rgba(5,10,20,0.6)', border: '1px solid var(--border)', padding: 14, borderRadius: 4, display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--cyan-bright)', fontWeight: 700, fontSize: 13 }}>
                       <Printer size={16} /> Print / PDF Dossier
@@ -976,6 +1058,94 @@ export const AARModal: React.FC = () => {
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* TAB 11: ADAPTIVE DIFFICULTY HISTORY & PERSONALIZED LEARNING FEEDBACK */}
+          {activeTab === 'ADAPTIVE' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ padding: 14, background: 'rgba(11,19,34,0.85)', border: '1px solid var(--border-bright)', borderRadius: 6 }}>
+                <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 14, fontWeight: 700, color: 'var(--cyan-bright)', marginBottom: 8 }}>
+                  ADAPTIVE DIFFICULTY EXECUTION SUMMARY
+                </div>
+                {aarReport.adaptiveTelemetry ? (
+                  <>
+                    <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-primary)', marginBottom: 10 }}>
+                      <span>Baseline: <strong>{aarReport.adaptiveTelemetry.baselineLevel}</strong></span>
+                      <span>Final: <strong style={{ color: 'var(--cyan-bright)' }}>{aarReport.adaptiveTelemetry.finalLevel}</strong></span>
+                      <span>Policy: <strong>{aarReport.adaptiveTelemetry.policyMode}</strong></span>
+                      <span>Approved/Applied: <strong style={{ color: 'var(--green-bright)' }}>{aarReport.adaptiveTelemetry.approvedCount}</strong></span>
+                      <span>Rejected: <strong style={{ color: 'var(--amber-bright)' }}>{aarReport.adaptiveTelemetry.rejectedCount}</strong></span>
+                    </div>
+                    <div className="a11y-table-wrap">
+                      <table className="a11y-table" aria-label={t('adaptive.historyTitle')}>
+                        <thead>
+                          <tr>
+                            <th scope="col">Tick</th>
+                            <th scope="col">Action</th>
+                            <th scope="col">Previous → Applied</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Evidence & Educational Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(aarReport.adaptiveTelemetry.history || []).length === 0 ? (
+                            <tr>
+                              <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>{t('common.noData')}</td>
+                            </tr>
+                          ) : (
+                            aarReport.adaptiveTelemetry.history.map((h: any) => (
+                              <tr key={h.id}>
+                                <td>T+{h.tick}</td>
+                                <td>{h.actionType}</td>
+                                <td>{h.previousLevel} → {h.appliedLevel}</td>
+                                <td>{h.approvalStatus}</td>
+                                <td>{h.reason}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-muted)' }}>{t('common.noData')}</div>
+                )}
+              </div>
+
+              {aarReport.personalizedFeedback && (
+                <div style={{ padding: 14, background: 'rgba(11,19,34,0.85)', border: '1px solid var(--border-bright)', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 14, fontWeight: 700, color: 'var(--green-bright)' }}>
+                    {t('adaptive.feedbackTitle')} ({aarReport.personalizedFeedback.role})
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-primary)' }}>
+                    <strong>{t('adaptive.calibrationLabel')}:</strong> {aarReport.personalizedFeedback.confidenceVsCorrectness?.interpretation}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-primary)' }}>
+                    <strong>{t('adaptive.verificationLabel')}:</strong> {aarReport.personalizedFeedback.informationVerificationPerformance?.contradictionAwareness}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--green-bright)', fontWeight: 700 }}>{t('adaptive.strengthsLabel')}</div>
+                      <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--text-primary)' }}>
+                        {(aarReport.personalizedFeedback.demonstratedStrengths || []).map((s: string, i: number) => <li key={i}>{s}</li>)}
+                      </ul>
+                    </div>
+                    <div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--amber-bright)', fontWeight: 700 }}>{t('adaptive.unmetLabel')}</div>
+                      <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--text-primary)' }}>
+                        {(aarReport.personalizedFeedback.unmetObjectives || []).length === 0 ? (
+                          <li>None recorded.</li>
+                        ) : (
+                          aarReport.personalizedFeedback.unmetObjectives.map((u: any, i: number) => (
+                            <li key={i}>{u.objectiveCode}: {u.gapSummary}</li>
+                          ))
+                        )}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

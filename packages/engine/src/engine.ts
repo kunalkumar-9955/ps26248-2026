@@ -8,7 +8,11 @@ import type {
   Diagnosis,
   ProbeSession,
   GridPosition,
+  AdaptiveDifficultyLevel,
+  AdaptivePolicyMode,
+  EmconState,
 } from '@ps26248/schema';
+import { mapScenarioPresetToDifficulty } from './adaptive.js';
 import { SeededRNG } from './rng.js';
 import { TerrainGrid } from './terrain.js';
 import { CommGraph } from './commgraph.js';
@@ -29,19 +33,53 @@ export interface WorldStateSnapshot {
   objectives: Record<string, boolean>;
   speed: number;
   status: string;
+  emconState?: EmconState;
+  activeTimedEffects?: Array<{
+    id: string;
+    type: string;
+    targetLinkIds: string[];
+    expiresAtTick: number;
+    clearSpoof?: boolean;
+    restoreJammingTo?: number;
+  }>;
+}
+
+export interface SerializedPendingMessage {
+  message: Message;
+  deliveryTick: number;
+  recipientPlayerId: string;
+  linkId: string;
 }
 
 export interface SerializedWorldSnapshot {
   tick: number;
   seed: string;
+  rngState?: { seed: number; callCount: number; state: number };
   entities: Entity[];
   commGraph: ReturnType<CommGraph['exportSerializable']>;
   beliefs: ReturnType<BeliefStateManager['exportBeliefsRecord']>;
   pendingMessages: Message[];
+  pendingDeliveries?: SerializedPendingMessage[];
   activeProbeSession: ProbeSession | null;
   objectives: Record<string, boolean>;
+  triggeredInjectIds?: string[];
+  degradationProfile?: Scenario['degradationProfile'];
+  adaptiveState?: {
+    level: AdaptiveDifficultyLevel;
+    policyMode: AdaptivePolicyMode;
+    frozen: boolean;
+  };
   speed: number;
   status: string;
+  emconState?: EmconState;
+  activeTimedEffects?: Array<{
+    id: string;
+    type: string;
+    targetLinkIds: string[];
+    expiresAtTick: number;
+    clearSpoof?: boolean;
+    restoreJammingTo?: number;
+  }>;
 }
 
 export interface SimTickResult {
@@ -124,20 +162,43 @@ export class SimulationEngine {
   }> = [];
   private readonly objectives: Map<string, boolean> = new Map();
   private activeProbeSession: ProbeSession | null = null;
+  private emconState: EmconState = 'ACTIVE';
+  private activeTimedEffects: Array<{
+    id: string;
+    type: string;
+    targetLinkIds: string[];
+    expiresAtTick: number;
+    clearSpoof?: boolean;
+    restoreJammingTo?: number;
+  }> = [];
+  private adaptiveState: {
+    level: AdaptiveDifficultyLevel;
+    policyMode: AdaptivePolicyMode;
+    frozen: boolean;
+  };
+
+  private readonly scenario: Scenario;
 
   constructor(
-    private readonly scenario: Scenario,
+    scenarioInput: Scenario,
     private readonly playerIds: string[],
     seed?: string,
     private readonly isReplayMode = false,
   ) {
-    const effectiveSeed = seed ?? scenario.id;
+    // Deep-clone scenario so session-local inject/degradation mutations never leak across sessions
+    this.scenario = structuredClone(scenarioInput);
+    this.adaptiveState = {
+      level: mapScenarioPresetToDifficulty(this.scenario.difficultyPreset),
+      policyMode: 'STANDARD',
+      frozen: false,
+    };
+    const effectiveSeed = seed ?? this.scenario.id;
     this.rng = new SeededRNG(effectiveSeed);
-    this.terrain = new TerrainGrid(scenario.map.terrain, scenario.map.width, scenario.map.height);
+    this.terrain = new TerrainGrid(this.scenario.map.terrain, this.scenario.map.width, this.scenario.map.height);
 
     this.commGraph = new CommGraph(
-      scenario.commNodes,
-      scenario.commLinks,
+      this.scenario.commNodes,
+      this.scenario.commLinks,
       this.terrain,
       this.rng,
     );
@@ -147,11 +208,44 @@ export class SimulationEngine {
     this.beliefs = new BeliefStateManager(playerIds);
     this.eventStore = new EventStore();
 
-    this.worldEntities = new Map(scenario.entities.map((e) => [e.id, { ...e }]));
+    this.worldEntities = new Map(
+      this.scenario.entities.map((e) => {
+        const cloned = { ...e };
+        if (cloned.side === 'BLUE' && !cloned.assignedPlayerId) {
+          const inferred = SimulationEngine.inferRoleForEntity(cloned, playerIds);
+          if (inferred) {
+            cloned.assignedPlayerId = inferred;
+          }
+        }
+        return [cloned.id, cloned];
+      }),
+    );
 
     // Initialize objectives
-    for (const obj of scenario.objectives) {
+    for (const obj of this.scenario.objectives) {
       this.objectives.set(obj.id, false);
+    }
+  }
+
+  private static inferRoleForEntity(entity: Entity, playerIds: string[]): string | undefined {
+    const roleSet = new Set(playerIds);
+    switch (entity.type) {
+      case 'HQ':
+      case 'RELAY':
+        return roleSet.has('HQ_COMMANDER') ? 'HQ_COMMANDER' : undefined;
+      case 'PLATOON':
+      case 'COMPANY':
+      case 'MANEUVER_UNIT':
+        return roleSet.has('LAND_COMMANDER') ? 'LAND_COMMANDER' : undefined;
+      case 'CAS_ASSET':
+      case 'ISR_DRONE':
+      case 'HELICOPTER':
+        return roleSet.has('AIR_CONTROLLER') ? 'AIR_CONTROLLER' : undefined;
+      case 'EW_TEAM':
+      case 'CYBER_DEFENCE':
+        return roleSet.has('CYBER_EW_SPECIALIST') ? 'CYBER_EW_SPECIALIST' : undefined;
+      default:
+        return undefined;
     }
   }
 
@@ -258,7 +352,29 @@ export class SimulationEngine {
       }
     }
 
-    // ── 3. Deliver pending messages ─────────────────────────────────────────
+    // ── 3a. Expire delayed pending messages past TTL ────────────────────────
+    const expiredMsgs = this.pendingMessages.filter(
+      (m) => m.message.expiresAtTick !== undefined && m.message.expiresAtTick <= this.currentTick && m.deliveryTick > this.currentTick,
+    );
+    if (expiredMsgs.length > 0) {
+      const expiredIds = new Set(expiredMsgs.map((m) => m.message.messageId));
+      for (const exp of expiredMsgs) {
+        const expEvt = this.createEvent('MESSAGE_EXPIRED', roomId, {
+          messageId: exp.message.messageId,
+          recipientPlayerId: exp.recipientPlayerId,
+          expiresAtTick: exp.message.expiresAtTick,
+        }, exp.message.sender);
+        this.eventStore.append(expEvt);
+        events.push(expEvt);
+      }
+      this.pendingMessages.splice(
+        0,
+        this.pendingMessages.length,
+        ...this.pendingMessages.filter((m) => !expiredIds.has(m.message.messageId)),
+      );
+    }
+
+    // ── 3b. Deliver pending messages ────────────────────────────────────────
     const toDeliver = this.pendingMessages.filter((m) => m.deliveryTick <= this.currentTick);
     for (const pending of toDeliver) {
       this.beliefs.updateFromMessage(pending.recipientPlayerId, pending.message, this.currentTick);
@@ -285,6 +401,33 @@ export class SimulationEngine {
         const injectEvent = this.triggerInject(inject, roomId);
         events.push(injectEvent);
       }
+    }
+
+    // ── 4a. Expire transient timed injects & restore channels ───────────────
+    const expiredEffects = this.activeTimedEffects.filter((eff) => this.currentTick >= eff.expiresAtTick);
+    if (expiredEffects.length > 0) {
+      const doneIds = new Set(expiredEffects.map((e) => e.id));
+      for (const eff of expiredEffects) {
+        for (const lid of eff.targetLinkIds) {
+          this.commGraph.restoreLink(lid);
+        }
+        if (eff.clearSpoof) {
+          this.scenario.degradationProfile.cyberCompromised = false;
+          this.scenario.degradationProfile.spoofing.enabled = false;
+        }
+        if (eff.restoreJammingTo !== undefined) {
+          this.scenario.degradationProfile.jammingLevel = eff.restoreJammingTo;
+        }
+        const resEvt = this.createEvent('NET_RESTORED', roomId, {
+          injectId: eff.id,
+          effectType: eff.type,
+          restoredLinks: eff.targetLinkIds,
+          tick: this.currentTick,
+        });
+        this.eventStore.append(resEvt);
+        events.push(resEvt);
+      }
+      this.activeTimedEffects = this.activeTimedEffects.filter((e) => !doneIds.has(e.id));
     }
 
     // ── 5. Check objectives ─────────────────────────────────────────────────
@@ -330,6 +473,24 @@ export class SimulationEngine {
     }, senderPlayerId);
     this.eventStore.append(createEvent);
     events.push(createEvent);
+
+    // Enforce Emission Control (EMCON) Silence on non-emergency tactical outbound transmissions
+    if (this.emconState === 'SILENT' && message.type !== 'EMERGENCY') {
+      const violEvt = this.createEvent('EMCON_VIOLATION', roomId, {
+        messageId: message.messageId,
+        sender: senderPlayerId,
+        emconState: this.emconState,
+      }, senderPlayerId);
+      const dropEvt = this.createEvent('MESSAGE_DROPPED', roomId, {
+        messageId: message.messageId,
+        reason: 'EMCON_SILENCE_ACTIVE',
+        stages: [{ type: 'DROPOUT', appliedAt: this.currentTick, cause: 'EMCON Silence Active', description: 'Transmissions prohibited under EMCON SILENT', parameters: { emconState: this.emconState } }],
+      }, senderPlayerId);
+      this.eventStore.append(violEvt);
+      this.eventStore.append(dropEvt);
+      events.push(violEvt, dropEvt);
+      return events;
+    }
 
     // Run through degradation pipeline
     const result = this.degradation.process(
@@ -436,35 +597,168 @@ export class SimulationEngine {
   private applyInjectEffect(
     type: string,
     params: Record<string, unknown>,
-    roomId: string,
+    _roomId: string,
     targetEntityId?: string,
   ): void {
     switch (type) {
       case 'JAM':
-      case 'JAM_BURST': {
-        const center = (params['center'] as GridPosition) ?? { x: 30, y: 20 };
-        const radius = (params['radius'] as number) ?? 5;
-        const level = (params['level'] as number) ?? 0.7;
-        this.commGraph.applyAreaJamming(center, radius, level, this.currentTick);
+      case 'JAM_BURST':
+      case 'EW_JAMMING': {
+        const targetLinkId = (params['targetLink'] ?? params['linkId']) as string | undefined;
+        const level = (params['jammingLevel'] ?? params['level'] ?? params['lossRate'] ?? 0.75) as number;
+        const prevJam = this.scenario.degradationProfile.jammingLevel;
+        let affectedIds: string[] = [];
+        if (targetLinkId && this.commGraph.applyLinkDegradation(targetLinkId, level)) {
+          affectedIds = [targetLinkId];
+        } else if (params['center']) {
+          const center = params['center'] as GridPosition;
+          const radius = (params['radius'] as number) ?? 10;
+          affectedIds = this.commGraph.applyAreaJamming(center, radius, level, this.currentTick);
+        } else {
+          const affected = this.commGraph.applyTierDegradation('PRIMARY', level);
+          affectedIds = affected.length > 0 ? affected : this.commGraph.applyTierDegradation('ALL', level);
+        }
+        this.scenario.degradationProfile.jammingLevel = Math.min(1, Math.max(prevJam, level * 0.75));
+        const duration = Number(params['durationTicks'] || 0);
+        if (duration > 0 && affectedIds.length > 0) {
+          this.activeTimedEffects.push({
+            id: `eff-${type}-${this.currentTick}-${this.activeTimedEffects.length + 1}`,
+            type,
+            targetLinkIds: affectedIds,
+            expiresAtTick: this.currentTick + duration,
+            restoreJammingTo: prevJam,
+          });
+        }
         break;
       }
       case 'CYBER_COMPROMISE':
-      case 'CYBER': {
-        const nodeId = params['nodeId'] as string | undefined;
-        if (nodeId) this.commGraph.applyNodeCyberCompromise(nodeId);
+      case 'CYBER':
+      case 'CYBER_ATTACK': {
+        const nodeId = (params['nodeId'] ?? targetEntityId) as string | undefined;
+        let affectedIds: string[] = [];
+        if (nodeId && this.commGraph.getNode(nodeId)) {
+          this.commGraph.applyNodeCyberCompromise(nodeId);
+          affectedIds = this.commGraph.getAllLinks().filter((l) => l.fromNodeId === nodeId || l.toNodeId === nodeId).map((l) => l.id);
+        } else {
+          const firstNode = this.commGraph.getAllNodes()[0];
+          if (firstNode) {
+            this.commGraph.applyNodeCyberCompromise(firstNode.id);
+          }
+          affectedIds = this.commGraph.applyTierDegradation('PRIMARY', 0.4, 'DEGRADED');
+        }
+        this.scenario.degradationProfile.cyberCompromised = true;
+        this.scenario.degradationProfile.spoofing.enabled = true;
+        const duration = Number(params['durationTicks'] || 0);
+        if (duration > 0) {
+          this.activeTimedEffects.push({
+            id: `eff-${type}-${this.currentTick}-${this.activeTimedEffects.length + 1}`,
+            type,
+            targetLinkIds: affectedIds,
+            expiresAtTick: this.currentTick + duration,
+            clearSpoof: true,
+          });
+        }
         break;
       }
-      case 'COMM_FAILURE': {
-        const linkId = params['linkId'] as string | undefined;
-        if (linkId) {
-          const link = this.commGraph.getLink(linkId);
-          if (link) {
-            this.commGraph.applyAreaJamming(
-              this.commGraph.getNode(link.fromNodeId)?.position ?? { x: 0, y: 0 },
-              0,
-              1,
-              this.currentTick,
-            );
+      case 'COMM_FAILURE':
+      case 'COMM_JAM':
+      case 'PACE_FAILURE': {
+        const linkId = (params['linkId'] ?? params['targetLink']) as string | undefined;
+        const nodeId = (params['nodeId'] ?? targetEntityId) as string | undefined;
+        const paceTier = params['paceTier'] as any;
+        let affectedIds: string[] = [];
+        if (paceTier && (paceTier === 'ALL' || ['PRIMARY', 'ALTERNATE', 'CONTINGENCY', 'EMERGENCY'].includes(paceTier))) {
+          affectedIds = this.commGraph.applyTierDegradation(paceTier, 1.0, 'DOWN');
+        } else if (linkId && this.commGraph.applyLinkDegradation(linkId, 1.0, 'DOWN')) {
+          affectedIds = [linkId];
+        } else if (nodeId) {
+          affectedIds = this.commGraph.applyNodeFailure(nodeId);
+        } else {
+          const primaryLinks = this.commGraph.getLinksForPace('PRIMARY');
+          if (primaryLinks[0] && this.commGraph.applyLinkDegradation(primaryLinks[0].id, 1.0, 'DOWN')) {
+            affectedIds = [primaryLinks[0].id];
+          } else {
+            const anyLink = this.commGraph.getAllLinks()[0];
+            if (anyLink && this.commGraph.applyLinkDegradation(anyLink.id, 1.0, 'DOWN')) {
+              affectedIds = [anyLink.id];
+            }
+          }
+        }
+        const duration = Number(params['durationTicks'] || 0);
+        if (duration > 0 && affectedIds.length > 0) {
+          this.activeTimedEffects.push({
+            id: `eff-${type}-${this.currentTick}-${this.activeTimedEffects.length + 1}`,
+            type,
+            targetLinkIds: affectedIds,
+            expiresAtTick: this.currentTick + duration,
+          });
+        }
+        break;
+      }
+      case 'COMM_RESTORE':
+      case 'PACE_RESTORE': {
+        const targetLinkId = (params['targetLink'] ?? params['linkId']) as string | undefined;
+        const paceTier = params['paceTier'] as string | undefined;
+        if (targetLinkId) {
+          this.commGraph.restoreLink(targetLinkId);
+        } else if (paceTier && ['PRIMARY', 'ALTERNATE', 'CONTINGENCY', 'EMERGENCY'].includes(paceTier)) {
+          for (const l of this.commGraph.getLinksForPace(paceTier as any)) {
+            this.commGraph.restoreLink(l.id);
+          }
+        } else {
+          for (const l of this.commGraph.getAllLinks()) {
+            this.commGraph.restoreLink(l.id);
+          }
+          this.scenario.degradationProfile.jammingLevel = 0;
+          this.scenario.degradationProfile.cyberCompromised = false;
+          this.scenario.degradationProfile.spoofing.enabled = false;
+        }
+        break;
+      }
+      case 'WEATHER':
+      case 'WEATHER_EVENT': {
+        this.scenario.degradationProfile.jammingLevel = Math.min(1, this.scenario.degradationProfile.jammingLevel + 0.25);
+        this.scenario.degradationProfile.dropout.lossRate = Math.min(1, this.scenario.degradationProfile.dropout.lossRate + 0.15);
+        this.commGraph.applyTierDegradation('ALL', 0.35, 'DEGRADED');
+        break;
+      }
+      case 'GPS_DENIAL': {
+        this.scenario.degradationProfile.gpsDenialEnabled = true;
+        this.scenario.degradationProfile.gpsDriftRatePerTick = (params['driftRate'] as number) ?? 0.1;
+        break;
+      }
+      case 'SPOOF':
+      case 'FALSE_ISR':
+      case 'CONTRADICTION':
+      case 'CONTACT': {
+        const pos = (params['fakePosition'] ?? params['reportedPosition'] ?? (params['sourceB'] as any)?.position ?? { x: 25, y: 15 }) as GridPosition;
+        const isSpoofed = type === 'SPOOF' || type === 'FALSE_ISR';
+        const isContradiction = type === 'CONTRADICTION';
+        const syntheticMsg: Message = {
+          messageId: uuidv4(),
+          type: isSpoofed ? 'ISR_FEED' : 'CONTACT',
+          sender: isSpoofed ? 'UNKNOWN_RELAY' : 'ISR_CELL',
+          recipient: 'ALL',
+          originTick: this.currentTick,
+          sourceReliability: (params['reliability'] as any) ?? 'D',
+          informationCredibility: (params['credibility'] as any) ?? '4',
+          content: {
+            entityId: (params['targetEntityId'] as string) || `contact-${type.toLowerCase()}-${this.currentTick}`,
+            position: pos,
+            identity: isSpoofed ? 'HOSTILE_UNCONFIRMED' : 'RED_CONTACT',
+            positionUncertainty: 3,
+            strength: 65,
+            text: `Intel contact report at (${pos.x}, ${pos.y})`,
+          },
+          status: isSpoofed ? 'SPOOFED' : 'DELIVERED',
+          degradationHistory: [],
+          isSpoofed,
+          isContradiction,
+          ageSecs: 0,
+        };
+        for (const pid of this.playerIds) {
+          if (pid !== 'WHITE_CELL_DIRECTOR' && pid !== 'OBSERVER') {
+            this.beliefs.updateFromMessage(pid, syntheticMsg, this.currentTick);
           }
         }
         break;
@@ -568,7 +862,10 @@ export class SimulationEngine {
 
       // Check if required entities are in objective area
       const relevantEntities = Array.from(this.worldEntities.values()).filter(
-        (e) => e.side === objective.side && e.isAlive,
+        (e) =>
+          e.side === objective.side &&
+          e.isAlive &&
+          (!objective.requiredEntityType || e.type === objective.requiredEntityType),
       );
 
       const inArea = relevantEntities.some(
@@ -626,6 +923,26 @@ export class SimulationEngine {
   getCommGraph() { return this.commGraph; }
   getEventStore() { return this.eventStore; }
   getEventHash() { return this.eventStore.computeHash(); }
+  getScenario() { return this.scenario; }
+  getObjectivesStatus(): Record<string, boolean> { return Object.fromEntries(this.objectives); }
+  getAdaptiveState() { return { ...this.adaptiveState }; }
+  getEmconState(): EmconState { return this.emconState; }
+
+  setEmconState(next: EmconState, roomId: string, actorId?: string): SimEvent {
+    const previous = this.emconState;
+    this.emconState = next;
+    const evt = this.createEvent('EMCON_CHANGED', roomId, { previous, emconState: next }, actorId);
+    this.eventStore.append(evt);
+    return evt;
+  }
+
+  applyAdaptiveProfile(
+    degradationProfile: Scenario['degradationProfile'],
+    nextState: { level: AdaptiveDifficultyLevel; policyMode: AdaptivePolicyMode; frozen: boolean }
+  ): void {
+    this.scenario.degradationProfile = structuredClone(degradationProfile);
+    this.adaptiveState = { ...nextState };
+  }
 
   // ─── Snapshot / Replay ───────────────────────────────────────────────────
 
@@ -648,14 +965,21 @@ export class SimulationEngine {
     return {
       tick: this.currentTick,
       seed: SeededRNG.hashString(this.scenario.id).toString(),
+      rngState: this.rng.getState(),
       entities: Array.from(this.worldEntities.values()).map((e) => ({ ...e })),
       commGraph: this.commGraph.exportSerializable(),
       beliefs: this.beliefs.exportBeliefsRecord(),
       pendingMessages: this.pendingMessages.map((m) => ({ ...m.message })),
+      pendingDeliveries: this.pendingMessages.map((m) => ({ ...m })),
       activeProbeSession: this.activeProbeSession ? { ...this.activeProbeSession } : null,
       objectives: Object.fromEntries(this.objectives),
+      triggeredInjectIds: this.scenario.injects.filter((i) => i.triggered).map((i) => i.id),
+      degradationProfile: structuredClone(this.scenario.degradationProfile),
+      adaptiveState: { ...this.adaptiveState },
       speed: this.speed,
       status: this.status,
+      emconState: this.emconState,
+      activeTimedEffects: this.activeTimedEffects.map((e) => ({ ...e, targetLinkIds: [...e.targetLinkIds] })),
     };
   }
 
@@ -663,16 +987,43 @@ export class SimulationEngine {
     this.currentTick = snap.tick;
     this.speed = snap.speed;
     this.status = snap.status as any;
+    if (snap.rngState) {
+      this.rng.setState(snap.rngState);
+    }
     this.worldEntities.clear();
     for (const entity of snap.entities) {
       this.worldEntities.set(entity.id, { ...entity });
     }
     this.commGraph.restoreFromSerializable(snap.commGraph);
     this.beliefs.restoreFromBeliefsRecord(snap.beliefs);
+    this.pendingMessages.length = 0;
+    if (snap.pendingDeliveries) {
+      for (const item of snap.pendingDeliveries) {
+        this.pendingMessages.push({ ...item });
+      }
+    }
     this.activeProbeSession = snap.activeProbeSession;
     this.objectives.clear();
     for (const [k, v] of Object.entries(snap.objectives || {})) {
       this.objectives.set(k, v);
+    }
+    if (snap.triggeredInjectIds) {
+      const triggeredSet = new Set(snap.triggeredInjectIds);
+      for (const inj of this.scenario.injects) {
+        inj.triggered = triggeredSet.has(inj.id);
+      }
+    }
+    if (snap.degradationProfile) {
+      this.scenario.degradationProfile = structuredClone(snap.degradationProfile);
+    }
+    if (snap.adaptiveState) {
+      this.adaptiveState = { ...snap.adaptiveState };
+    }
+    if (snap.emconState) {
+      this.emconState = snap.emconState;
+    }
+    if (Array.isArray(snap.activeTimedEffects)) {
+      this.activeTimedEffects = snap.activeTimedEffects.map((e) => ({ ...e, targetLinkIds: [...(e.targetLinkIds || [])] }));
     }
   }
 

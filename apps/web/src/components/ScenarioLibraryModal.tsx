@@ -35,7 +35,7 @@ export const ScenarioLibraryModal: React.FC = () => {
     openScenarioEditor,
     currentUser,
     authFetch,
-    openLobbyModal,
+    launchScenarioInLobby,
   } = useSimulation();
 
   const [search, setSearch] = useState('');
@@ -62,6 +62,15 @@ export const ScenarioLibraryModal: React.FC = () => {
 
   // Action status message
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+
+  React.useEffect(() => {
+    if (!isScenarioLibraryOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeScenarioLibrary();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isScenarioLibraryOpen, closeScenarioLibrary]);
 
   const isInstructor = currentUser?.systemRole === 'INSTRUCTOR' || currentUser?.systemRole === 'ADMIN';
 
@@ -252,6 +261,9 @@ export const ScenarioLibraryModal: React.FC = () => {
   return (
     <div className="modal-backdrop">
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="scenario-lib-title"
         className="modal-box"
         style={{
           width: '95vw',
@@ -271,15 +283,15 @@ export const ScenarioLibraryModal: React.FC = () => {
             justifyContent: 'space-between',
             padding: '14px 20px',
             borderBottom: '1px solid var(--border)',
-            background: 'linear-gradient(90deg, rgba(6,182,212,0.1) 0%, rgba(15,23,42,0.8) 100%)',
+            background: 'var(--bg-surface)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <FolderGit2 size={20} color="var(--cyan-bright)" />
+            <FolderGit2 size={20} color="var(--cyan-bright)" aria-hidden="true" />
             <div>
-              <div style={{ fontFamily: 'var(--font-tactical)', fontSize: 14, fontWeight: 700, color: 'var(--cyan-bright)', letterSpacing: '0.08em' }}>
-                TACTICAL SCENARIO LIBRARY & ARCHIVE
-              </div>
+              <h2 id="scenario-lib-title" style={{ fontFamily: 'var(--font-tactical)', fontSize: 14, fontWeight: 700, color: 'var(--cyan-bright)', letterSpacing: '0.08em', margin: 0 }}>
+                TACTICAL SCENARIO LIBRARY &amp; ARCHIVE
+              </h2>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>
                 DEFENCE SERVICES STAFF COLLEGE • JOINT OPERATIONS PLANNING & WARGAME CATALOG
               </div>
@@ -310,8 +322,8 @@ export const ScenarioLibraryModal: React.FC = () => {
                 </button>
               </>
             )}
-            <button onClick={closeScenarioLibrary} className="btn btn--icon" title="Close Library">
-              <X size={16} />
+            <button type="button" onClick={closeScenarioLibrary} className="btn btn--icon" title="Close Library" aria-label="Close Scenario Library">
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -492,7 +504,7 @@ export const ScenarioLibraryModal: React.FC = () => {
                           <span
                             style={{
                               fontFamily: 'var(--font-mono)',
-                              fontSize: 9,
+                              fontSize: 11,
                               padding: '1px 5px',
                               borderRadius: 3,
                               background: 'rgba(255,255,255,0.06)',
@@ -511,7 +523,7 @@ export const ScenarioLibraryModal: React.FC = () => {
                       <span
                         style={{
                           fontFamily: 'var(--font-mono)',
-                          fontSize: 9,
+                          fontSize: 11,
                           fontWeight: 700,
                           padding: '2px 6px',
                           borderRadius: 3,
@@ -527,31 +539,31 @@ export const ScenarioLibraryModal: React.FC = () => {
                     {/* Status Badges Row */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
                       {scn.isBuiltIn ? (
-                        <span className="badge badge--neutral" style={{ fontSize: 9 }}>
+                        <span className="badge badge--neutral" style={{ fontSize: 11 }}>
                           DSSC STANDARD
                         </span>
                       ) : (
-                        <span className="badge badge--live" style={{ fontSize: 9 }}>
+                        <span className="badge badge--live" style={{ fontSize: 11 }}>
                           FACULTY CUSTOM
                         </span>
                       )}
 
                       {scn.isArchived && (
-                        <span className="badge badge--danger" style={{ fontSize: 9 }}>
+                        <span className="badge badge--danger" style={{ fontSize: 11 }}>
                           ARCHIVED
                         </span>
                       )}
 
                       {scn.validationStatus === 'VALID' ? (
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--green-bright)', fontSize: 9, fontFamily: 'var(--font-mono)' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--green-bright)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
                           <CheckCircle size={10} /> ENGINE READY
                         </span>
                       ) : scn.validationStatus === 'WARNINGS' ? (
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--amber-bright)', fontSize: 9, fontFamily: 'var(--font-mono)' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--amber-bright)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
                           <AlertTriangle size={10} /> HAS WARNINGS
                         </span>
                       ) : (
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--red-bright)', fontSize: 9, fontFamily: 'var(--font-mono)' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: 'var(--red-bright)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
                           <XCircle size={10} /> BLOCKING ERRORS
                         </span>
                       )}
@@ -725,10 +737,7 @@ export const ScenarioLibraryModal: React.FC = () => {
 
                     {/* Launch into Exercise Room */}
                     <button
-                      onClick={() => {
-                        closeScenarioLibrary();
-                        openLobbyModal();
-                      }}
+                      onClick={() => launchScenarioInLobby(scn.id)}
                       className="btn btn--execute"
                       style={{ fontSize: 10, padding: '4px 10px' }}
                       title="Launch multiplayer exercise room with this scenario"

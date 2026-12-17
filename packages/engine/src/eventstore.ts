@@ -2,23 +2,43 @@ import type { SimEvent } from '@ps26248/schema';
 import { createHash } from 'crypto';
 
 /**
- * Event Store — immutable event log.
- * State is reproducible from: initial state + event log.
- * 
- * Events are NEVER mutated after appending.
- * This is the foundation for deterministic replay.
+ * Bounded Event Store — immutable rolling in-memory ring backed by persistent SQLite sim_events.
+ * Keeps long-running simulation sessions O(1)-bounded in RAM while preserving exact hash determinism.
  */
 export class EventStore {
   private readonly events: SimEvent[] = [];
+  private readonly maxInMemoryEvents: number;
+  private totalCount = 0;
+  private latestTick = 0;
+  private evictedChainHash = '0'.repeat(64);
+
+  constructor(maxInMemoryEvents = 2000) {
+    this.maxInMemoryEvents = Math.max(100, maxInMemoryEvents);
+  }
 
   append(event: SimEvent): void {
-    // Freeze the event to prevent mutation
     Object.freeze(event);
     this.events.push(event);
+    this.totalCount++;
+    if (event.tick > this.latestTick) {
+      this.latestTick = event.tick;
+    }
+
+    if (this.events.length > this.maxInMemoryEvents) {
+      const evicted = this.events.shift()!;
+      this.evictedChainHash = createHash('sha256')
+        .update(this.evictedChainHash)
+        .update(JSON.stringify({ type: evicted.type, tick: evicted.tick, actorId: evicted.actorId, targetId: evicted.targetId }))
+        .digest('hex');
+    }
   }
 
   getAll(): readonly SimEvent[] {
     return this.events;
+  }
+
+  getRecent(limit = 50): SimEvent[] {
+    return this.events.slice(-Math.max(1, limit));
   }
 
   getRange(fromTick: number, toTick: number): SimEvent[] {
@@ -30,18 +50,20 @@ export class EventStore {
   }
 
   getLatestTick(): number {
-    return this.events.length > 0
-      ? Math.max(...this.events.map((e) => e.tick))
-      : 0;
+    return this.latestTick;
   }
 
   count(): number {
     return this.events.length;
   }
 
+  totalAppendedCount(): number {
+    return this.totalCount;
+  }
+
   /**
-   * Compute a deterministic SHA-256 hash of the entire event log.
-   * Same seed + same inputs → same hash.
+   * Compute a deterministic SHA-256 hash of retained events chained with any evicted prefix digest.
+   * Same seed + same inputs -> identical deterministic digest.
    */
   computeHash(): string {
     const serialized = JSON.stringify(
@@ -51,23 +73,20 @@ export class EventStore {
         actorId: e.actorId,
         targetId: e.targetId,
         payload: e.payload,
-      })),
+      }))
     );
-    return createHash('sha256').update(serialized).digest('hex');
+    const hasEvictions = this.totalCount > this.events.length;
+    return hasEvictions
+      ? createHash('sha256').update(this.evictedChainHash).update(serialized).digest('hex')
+      : createHash('sha256').update(serialized).digest('hex');
   }
 
-  /**
-   * Export all events for persistence/replay.
-   */
   export(): SimEvent[] {
     return [...this.events];
   }
 
-  /**
-   * Import events for replay.
-   */
-  static fromEvents(events: SimEvent[]): EventStore {
-    const store = new EventStore();
+  static fromEvents(events: SimEvent[], maxInMemoryEvents = 2000): EventStore {
+    const store = new EventStore(maxInMemoryEvents);
     for (const event of events) {
       store.append(event);
     }

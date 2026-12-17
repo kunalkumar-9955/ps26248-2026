@@ -1,8 +1,10 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { roomManager } from '../room_manager.js';
-import { requireAuth } from '../auth/middleware.js';
-import { joinRateLimiter } from '../auth/crypto.js';
+import { requireAuth, enforcePermission } from '../auth/middleware.js';
+import { joinRateLimiter, roomCreateRateLimiter } from '../auth/crypto.js';
+import { PlayerRoleSchema } from '@ps26248/schema';
 import type { PlayerRole } from '@ps26248/schema';
+import { emitRoomEvent } from '../ws.js';
 
 export const roomRoutes: FastifyPluginAsync = async (fastify) => {
   // List rooms accessible to authenticated officer
@@ -13,23 +15,43 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
     return { rooms };
   });
 
-  // Create a new exercise room (Instructor / Director only)
+  // Create a new exercise room (Instructor / Admin only)
   fastify.post('/', async (request, reply) => {
     const user = await requireAuth(request, reply);
     if (!user) return;
+    if (!enforcePermission(user, 'CREATE_ROOM', reply)) return;
+
+    if (!roomCreateRateLimiter.attempt(`${request.ip || '127.0.0.1'}:${user.id}`)) {
+      return reply.code(429).send({ error: 'Too many room creation requests. Please wait before creating another room.' });
+    }
 
     const body = request.body as {
-      name: string;
-      scenarioId: string;
+      name?: string;
+      scenarioId?: string;
       participantLimit?: number;
-    };
+      curriculumId?: string;
+      curriculumVersion?: number;
+      exerciseId?: string;
+    } | undefined;
 
-    if (!body?.name || !body?.scenarioId) {
-      return reply.code(400).send({ error: 'Exercise room name and scenarioId are required' });
+    if (!body?.name || typeof body.name !== 'string' || body.name.trim().length < 2 || body.name.trim().length > 150) {
+      return reply.code(400).send({ error: 'Valid exercise room name (2-150 chars) is required' });
+    }
+    if (!body?.scenarioId || typeof body.scenarioId !== 'string') {
+      return reply.code(400).send({ error: 'scenarioId is required' });
+    }
+
+    const limit = body.participantLimit ?? 8;
+    if (!Number.isInteger(limit) || limit < 2 || limit > 24) {
+      return reply.code(400).send({ error: 'participantLimit must be an integer between 2 and 24' });
     }
 
     try {
-      const room = roomManager.createRoom(user, body.name, body.scenarioId, body.participantLimit || 8);
+      const room = roomManager.createRoom(user, body.name.trim(), body.scenarioId.trim(), limit, {
+        curriculumId: body.curriculumId || null,
+        curriculumVersion: body.curriculumVersion || null,
+        exerciseId: body.exerciseId || null,
+      });
       return { room };
     } catch (err: any) {
       return reply.code(403).send({ error: err.message });
@@ -42,10 +64,10 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
     if (!user) return;
 
     const ip = request.ip || '127.0.0.1';
-    const body = request.body as { joinCode: string };
+    const body = request.body as { joinCode?: string } | undefined;
 
-    if (!body?.joinCode) {
-      return reply.code(400).send({ error: 'Tactical join code required' });
+    if (!body?.joinCode || typeof body.joinCode !== 'string' || body.joinCode.trim().length < 4) {
+      return reply.code(400).send({ error: 'Valid tactical join code required' });
     }
 
     const rateKey = `${ip}:${user.id}`;
@@ -56,13 +78,14 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       const room = roomManager.joinRoomByCode(body.joinCode, user);
       joinRateLimiter.reset(rateKey);
+      emitRoomEvent(room.id, { type: 'ROOM_PRESENCE_UPDATE', roomId: room.id, userId: user.id, timestamp: Date.now() });
       return { room };
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });
     }
   });
 
-  // Get specific room details and live roster
+  // Get specific room details and live roster (members / creator / instructors / admins only)
   fastify.get('/:id', async (request, reply) => {
     const user = await requireAuth(request, reply);
     if (!user) return;
@@ -73,26 +96,38 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.code(404).send({ error: 'Exercise room not found' });
     }
 
+    const isMemberOrStaff =
+      room.creatorId === user.id ||
+      room.members.some((m) => m.userId === user.id) ||
+      user.systemRole === 'INSTRUCTOR' ||
+      user.systemRole === 'ADMIN';
+
+    if (!isMemberOrStaff) {
+      return reply.code(403).send({ error: 'Cross-room access denied: you are not a member of this exercise room.' });
+    }
+
     return { room };
   });
 
-  // Assign or reallocate participant role (Directing Staff only)
+  // Assign or reallocate participant role (Directing Staff / room creator only)
   fastify.post('/:id/assign-role', async (request, reply) => {
     const user = await requireAuth(request, reply);
     if (!user) return;
 
     const { id } = request.params as { id: string };
-    const body = request.body as { targetUserId: string; role: PlayerRole };
+    const body = request.body as { targetUserId?: string; role?: PlayerRole } | undefined;
 
-    if (!body?.targetUserId || !body?.role) {
-      return reply.code(400).send({ error: 'targetUserId and role are required' });
+    if (!body?.targetUserId || !body?.role || !PlayerRoleSchema.safeParse(body.role).success) {
+      return reply.code(400).send({ error: 'Valid targetUserId and tactical role are required' });
     }
 
     try {
       const room = roomManager.assignMemberRole(id, user, body.targetUserId, body.role);
+      emitRoomEvent(id, { type: 'ROOM_PRESENCE_UPDATE', roomId: id, userId: body.targetUserId, timestamp: Date.now() });
       return { room };
     } catch (err: any) {
-      return reply.code(403).send({ error: err.message });
+      const status = err.message?.includes('not found') ? 404 : err.message?.includes('Unauthorized') ? 403 : 400;
+      return reply.code(status).send({ error: err.message });
     }
   });
 
@@ -102,10 +137,17 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
     if (!user) return;
 
     const { id } = request.params as { id: string };
-    const body = request.body as { isReady: boolean };
+    const existing = roomManager.getRoom(id, user.id);
+    if (!existing) return reply.code(404).send({ error: 'Exercise room not found' });
+    if (!existing.members.some((m) => m.userId === user.id)) {
+      return reply.code(403).send({ error: 'Cross-room access denied: not a member of this room.' });
+    }
+
+    const body = request.body as { isReady?: boolean } | undefined;
 
     try {
       const room = roomManager.setReady(id, user, Boolean(body?.isReady));
+      emitRoomEvent(id, { type: 'ROOM_PRESENCE_UPDATE', roomId: id, userId: user.id, timestamp: Date.now() });
       return { room };
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });
@@ -118,7 +160,7 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
     if (!user) return;
 
     const { id } = request.params as { id: string };
-    const body = request.body as { targetUserId: string };
+    const body = request.body as { targetUserId?: string } | undefined;
 
     if (!body?.targetUserId) {
       return reply.code(400).send({ error: 'targetUserId is required' });
@@ -128,7 +170,8 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
       const room = roomManager.kickMember(id, user, body.targetUserId);
       return { room };
     } catch (err: any) {
-      return reply.code(403).send({ error: err.message });
+      const status = err.message?.includes('not found') ? 404 : err.message?.includes('Unauthorized') ? 403 : 400;
+      return reply.code(status).send({ error: err.message });
     }
   });
 
@@ -151,12 +194,20 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
 
     try {
       const result = roomManager.startRoomExercise(id, user);
+      emitRoomEvent(id, {
+        type: 'EXERCISE_STATUS',
+        roomId: id,
+        sessionId: result.sessionId,
+        status: 'RUNNING',
+        timestamp: Date.now(),
+      });
       return {
         room: result.room,
         sessionId: result.sessionId,
       };
     } catch (err: any) {
-      return reply.code(403).send({ error: err.message });
+      const status = err.message?.includes('not found') ? 404 : err.message?.includes('Unauthorized') ? 403 : 400;
+      return reply.code(status).send({ error: err.message });
     }
   });
 
@@ -169,9 +220,17 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
 
     try {
       const room = roomManager.pauseRoomExercise(id, user);
+      emitRoomEvent(id, {
+        type: 'EXERCISE_STATUS',
+        roomId: id,
+        sessionId: room.sessionId,
+        status: 'PAUSED',
+        timestamp: Date.now(),
+      });
       return { room };
     } catch (err: any) {
-      return reply.code(403).send({ error: err.message });
+      const status = err.message?.includes('not found') ? 404 : err.message?.includes('Unauthorized') ? 403 : 400;
+      return reply.code(status).send({ error: err.message });
     }
   });
 
@@ -186,7 +245,8 @@ export const roomRoutes: FastifyPluginAsync = async (fastify) => {
       roomManager.closeRoom(id, user);
       return { success: true, message: 'Exercise room closed' };
     } catch (err: any) {
-      return reply.code(403).send({ error: err.message });
+      const status = err.message?.includes('not found') ? 404 : err.message?.includes('Unauthorized') ? 403 : 400;
+      return reply.code(status).send({ error: err.message });
     }
   });
 };

@@ -43,7 +43,7 @@ export class DetectionEngine {
       if (!target.isAlive) continue;
       if (target.side === observer.side) continue; // Don't detect own side
 
-      for (const sensor of observer.sensors) {
+      for (const sensor of observer.sensors ?? []) {
         const dist = TerrainGrid.distance(observer.position, target.position);
         if (dist > sensor.rangeGridUnits) continue; // Out of sensor range
 
@@ -55,7 +55,7 @@ export class DetectionEngine {
         const baseProb = DETECTION_BASE_PROB[baseProbKey] ?? 0.5;
 
         // Concealment from terrain
-        const concealmentMod = 1 - (target.concealment * terrainCell.concealmentMod);
+        const concealmentMod = 1 - ((target.concealment ?? 0) * terrainCell.concealmentMod);
 
         // Terrain masking reduces detection
         const terrainMod = 1 - terrainMask * 0.8;
@@ -72,19 +72,23 @@ export class DetectionEngine {
         // Distance falloff: inverse square
         const distanceMod = Math.max(0, 1 - (dist / sensor.rangeGridUnits) ** 2);
 
+        const normalizedAccuracy = sensor.accuracyPct > 1
+          ? Math.min(1, sensor.accuracyPct / 100)
+          : Math.max(0, Math.min(1, sensor.accuracyPct));
+
         const finalProb = baseProb
           * concealmentMod
           * terrainMod
           * jammingMod
           * emconMult
           * distanceMod
-          * sensor.accuracyPct;
+          * normalizedAccuracy;
 
         const detected = this.rng.next() < Math.min(1, finalProb);
 
         if (detected) {
           // Accuracy determines how precisely we report position
-          const posAccuracy = sensor.accuracyPct;
+          const posAccuracy = normalizedAccuracy;
           const maxOffset = Math.round((1 - posAccuracy) * 3);
           const offsetX = maxOffset > 0 ? this.rng.nextInt(-maxOffset, maxOffset) : 0;
           const offsetY = maxOffset > 0 ? this.rng.nextInt(-maxOffset, maxOffset) : 0;

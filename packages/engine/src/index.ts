@@ -10,3 +10,5 @@ export * from './engine.js';
 export * from './uuid.js';
 export * from './scoring.js';
 export * from './scenarios.js';
+export * from './training_packs.js';
+export * from './adaptive.js';

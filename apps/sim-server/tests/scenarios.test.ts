@@ -18,13 +18,13 @@ describe('Phase 5: Scenario Builder & Scenario Library', () => {
     initDatabase();
     sessionManager.init();
 
-    const dirAuth = authService.authenticateUser({ username: 'director' })!;
+    const dirAuth = authService.authenticateUser({ username: 'director', password: 'dssc2026' })!;
     directorUser = dirAuth.user;
 
-    const instAuth = authService.authenticateUser({ username: 'admin' })!;
+    const instAuth = authService.authenticateUser({ username: 'admin', password: 'dssc2026' })!;
     instructorUser = instAuth.user;
 
-    const traineeAuth = authService.authenticateUser({ username: 'land_cmd' })!;
+    const traineeAuth = authService.authenticateUser({ username: 'land_cmd', password: 'dssc2026' })!;
     traineeUser = traineeAuth.user;
   });
 

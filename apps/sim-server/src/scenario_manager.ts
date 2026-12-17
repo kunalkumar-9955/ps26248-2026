@@ -132,7 +132,13 @@ export class ScenarioManager {
       }
     }
 
-    // 4. Objectives
+    // 4. Objectives (bounds, reachability & dependencies)
+    const entityIdsSet = new Set((scenario.entities || []).map((e) => e.id));
+    const linkIdsSet = new Set((scenario.commLinks || []).map((l) => l.id));
+    const nodeIdsSet = new Set((scenario.commNodes || []).map((n) => n.id));
+    const aliveBlueEntities = (scenario.entities || []).filter((e) => e.side === 'BLUE' && e.isAlive);
+    const aliveEntities = (scenario.entities || []).filter((e) => e.isAlive);
+
     if (!scenario.objectives || scenario.objectives.length === 0) {
       addWarning('objectives', 'objectives', 'No mission objectives defined for trainees');
     } else {
@@ -142,17 +148,51 @@ export class ScenarioManager {
           addError('objectives', obj.id, `Duplicate objective ID detected: ${obj.id}`);
         }
         objIds.add(obj.id);
+
+        if (obj.position) {
+          if (obj.position.x < 0 || obj.position.x >= width || obj.position.y < 0 || obj.position.y >= height) {
+            addError(
+              'objectives',
+              obj.id,
+              `Objective ${obj.id} position (${obj.position.x}, ${obj.position.y}) is unreachable outside map bounds (${width}x${height})`
+            );
+          }
+        }
+        if (obj.side && !aliveEntities.some((e) => e.side === obj.side)) {
+          addError('objectives', obj.id, `Objective ${obj.id} targets side ${obj.side} which has no alive units in scenario`);
+        }
+        if (obj.requiredEntityType) {
+          const matchingUnit = aliveEntities.some(
+            (e) => (!obj.side || e.side === obj.side) && e.type === obj.requiredEntityType
+          );
+          if (!matchingUnit) {
+            addError(
+              'objectives',
+              obj.id,
+              `Objective ${obj.id} is unreachable: requires entity type ${obj.requiredEntityType} (${obj.side || 'ANY'}) not present in scenario`
+            );
+          }
+        } else if (obj.side === 'BLUE' && aliveBlueEntities.length === 0 && (scenario.entities || []).length > 0) {
+          addError('objectives', obj.id, `Objective ${obj.id} is unreachable: no alive BLUE entities exist`);
+        }
       }
     }
 
     // 5. Communication Graph
     if (!scenario.commNodes || scenario.commNodes.length === 0) {
       addWarning('comms', 'commNodes', 'No communication nodes defined');
+    } else {
+      for (const node of scenario.commNodes) {
+        if (node.entityId && entityIdsSet.size > 0 && !entityIdsSet.has(node.entityId)) {
+          addError('comms', node.id, `Comm node ${node.id} references missing entity ${node.entityId}`);
+        }
+      }
     }
-    if (scenario.commLinks) {
-      const nodeIds = new Set(scenario.commNodes?.map((n) => n.id) || []);
+    if (scenario.commLinks && scenario.commLinks.length > 0) {
+      let anyOperationalAtStart = false;
       for (const link of scenario.commLinks) {
-        if (nodeIds.size > 0 && (!nodeIds.has(link.fromNodeId) || !nodeIds.has(link.toNodeId))) {
+        if (link.status !== 'DOWN') anyOperationalAtStart = true;
+        if (nodeIdsSet.size > 0 && (!nodeIdsSet.has(link.fromNodeId) || !nodeIdsSet.has(link.toNodeId))) {
           addWarning('comms', link.id, `Comm link ${link.id} references undefined comm node`);
         }
         if ((link as any).lossRate !== undefined && ((link as any).lossRate < 0 || (link as any).lossRate > 1)) {
@@ -161,26 +201,62 @@ export class ScenarioManager {
           addError('comms', link.id, `Comm link ${link.id} reliability must be between 0.0 and 1.0`);
         }
       }
+      if (!anyOperationalAtStart) {
+        addError('comms', 'commLinks', 'Contradictory setting: all communication links are initialized DOWN at tick 0');
+      }
     }
 
     // 6. Timed Injects
     if (scenario.injects) {
+      const injectIds = new Set<string>();
       for (const inj of scenario.injects) {
+        if (injectIds.has(inj.id)) {
+          addError('injects', inj.id, `Duplicate inject ID detected: ${inj.id}`);
+        }
+        injectIds.add(inj.id);
+
         if (inj.triggerTick < 0 || inj.triggerTick > scenario.maxDurationTicks) {
           addError('injects', inj.id, `Inject ${inj.id} trigger tick (${inj.triggerTick}) exceeds max scenario duration (${scenario.maxDurationTicks})`);
+        }
+        if (inj.targetEntityId && entityIdsSet.size > 0 && !entityIdsSet.has(inj.targetEntityId)) {
+          addError('injects', inj.id, `Inject ${inj.id} references missing target entity ${inj.targetEntityId}`);
+        }
+        if (inj.targetLinkId && linkIdsSet.size > 0 && !linkIdsSet.has(inj.targetLinkId)) {
+          addError('injects', inj.id, `Inject ${inj.id} references missing target comm link ${inj.targetLinkId}`);
         }
       }
     }
 
-    // 7. Situation Awareness Probes
+    // 7. Situation Awareness Probes & Evaluation Rubric
     if (scenario.probeSchedule) {
+      const probeIds = new Set<string>();
       for (const prb of scenario.probeSchedule) {
+        if (probeIds.has(prb.id)) {
+          addError('probes', prb.id, `Duplicate probe ID detected: ${prb.id}`);
+        }
+        probeIds.add(prb.id);
         if (prb.triggerTick < 0 || prb.triggerTick > scenario.maxDurationTicks) {
           addError('probes', prb.id, `Probe ${prb.id} trigger tick (${prb.triggerTick}) exceeds scenario duration`);
         }
         if (!prb.questions || prb.questions.length === 0) {
           addError('probes', prb.id, `Probe schedule ${prb.id} contains no assessment questions`);
         }
+      }
+    }
+
+    if (scenario.scoringRubric) {
+      const procVals = Object.values(scenario.scoringRubric.processWeights || {});
+      const outVals = Object.values(scenario.scoringRubric.outcomeWeights || {});
+      if ([...procVals, ...outVals].some((w) => typeof w !== 'number' || w < 0 || w > 1)) {
+        addError('rubric', 'weights', 'Contradictory evaluation weights: all rubric weights must be between 0.0 and 1.0');
+      }
+      const procSum = procVals.reduce((a, b) => a + b, 0);
+      const outSum = outVals.reduce((a, b) => a + b, 0);
+      if (procVals.length > 0 && Math.abs(procSum - 1) > 0.15) {
+        addWarning('rubric', 'processWeights', `Process evaluation weights sum to ${procSum.toFixed(2)} (recommended 1.00)`);
+      }
+      if (outVals.length > 0 && Math.abs(outSum - 1) > 0.15) {
+        addWarning('rubric', 'outcomeWeights', `Outcome evaluation weights sum to ${outSum.toFixed(2)} (recommended 1.00)`);
       }
     }
 
@@ -389,19 +465,37 @@ export class ScenarioManager {
         terrain,
         label: scenarioData.map?.label || 'Tactical Sector Grid',
       },
-      entities: scenarioData.entities || [
-        {
-          id: 'blue-hq-cmd',
-          displayName: 'HQ Command Post',
-          type: 'HQ',
-          side: 'BLUE',
-          position: { x: 5, y: Math.floor(height / 2) },
-          strength: 100,
-          isAlive: true,
-          concealment: 0.2,
-          sensors: [{ id: 's-rad-1', type: 'RADAR', rangeGridUnits: 12, accuracyPct: 90, affectedByJamming: true, affectedByEMCON: true }],
-        },
-      ],
+      entities: (scenarioData.entities && scenarioData.entities.length > 0
+        ? scenarioData.entities
+        : [
+            {
+              id: 'blue-hq-cmd',
+              displayName: 'HQ Command Post',
+              type: 'HQ' as const,
+              side: 'BLUE' as const,
+              position: { x: 5, y: Math.floor(height / 2) },
+              strength: 100,
+              isAlive: true,
+              concealment: 0.2,
+              sensors: [
+                {
+                  id: 's-rad-1',
+                  type: 'RADAR' as const,
+                  rangeGridUnits: 12,
+                  accuracyPct: 0.9,
+                  affectedByJamming: true,
+                  affectedByEMCON: true,
+                },
+              ],
+            },
+          ]
+      ).map((ent) => ({
+        ...ent,
+        displayName: ent.displayName || (ent as any).callsign || ent.id,
+        concealment: typeof ent.concealment === 'number' ? ent.concealment : 0.2,
+        isAlive: typeof ent.isAlive === 'boolean' ? ent.isAlive : true,
+        sensors: Array.isArray(ent.sensors) ? ent.sensors : [],
+      })),
       commNodes: scenarioData.commNodes || [
         {
           id: 'node-hq',
@@ -594,6 +688,8 @@ export class ScenarioManager {
    * Archive scenario.
    */
   public archiveScenario(id: string, author: AuthUser): { success: boolean; isArchived: boolean } {
+    const perm = checkPermission(author, 'MANAGE_SCENARIOS');
+    if (!perm.allowed) throw new Error(perm.reason || 'Only Directing Staff may archive scenarios');
     const s = this.getScenario(id);
     if (!s) throw new Error('Scenario not found');
     if (s.isBuiltIn) throw new Error('Built-in scenarios cannot be archived');
@@ -608,6 +704,8 @@ export class ScenarioManager {
    * Restore scenario from archive.
    */
   public restoreScenario(id: string, author: AuthUser): { success: boolean; isArchived: boolean } {
+    const perm = checkPermission(author, 'MANAGE_SCENARIOS');
+    if (!perm.allowed) throw new Error(perm.reason || 'Only Directing Staff may restore scenarios');
     const s = this.getScenario(id);
     if (!s) throw new Error('Scenario not found');
     db.prepare('UPDATE custom_scenarios SET is_archived = 0, updated_at = ? WHERE id = ?')
@@ -620,6 +718,8 @@ export class ScenarioManager {
    * Delete scenario (safely checked against running exercises).
    */
   public deleteScenario(id: string, author: AuthUser): void {
+    const perm = checkPermission(author, 'MANAGE_SCENARIOS');
+    if (!perm.allowed) throw new Error(perm.reason || 'Only Directing Staff may delete scenarios');
     const s = this.getScenario(id);
     if (!s) throw new Error('Scenario not found');
     if (s.isBuiltIn) throw new Error('Cannot delete built-in scenarios');
@@ -643,6 +743,8 @@ export class ScenarioManager {
     publishedVersion: number;
     scenario: Scenario;
   } {
+    const perm = checkPermission(author, 'MANAGE_SCENARIOS');
+    if (!perm.allowed) throw new Error(perm.reason || 'Only Directing Staff may publish scenarios');
     const s = this.getScenario(id);
     if (!s) throw new Error('Scenario not found');
 
@@ -651,29 +753,33 @@ export class ScenarioManager {
       throw new Error(`Cannot publish scenario with blocking errors: ${validation.errors.map((e) => e.message).join('; ')}`);
     }
 
-    const currentVersion = s.version || 1;
-    const nextVersion = currentVersion + 1;
+    const maxRow = db
+      .prepare('SELECT MAX(version) as maxVer FROM scenario_versions WHERE scenario_id = ?')
+      .get(id) as { maxVer: number | null } | undefined;
+    const publishedVer = maxRow?.maxVer ? Math.max(s.version || 1, maxRow.maxVer + 1) : (s.version || 1);
+    const nextDraftVer = publishedVer + 1;
     const now = new Date().toISOString();
+    const publishedSnap: Scenario = { ...s, version: publishedVer };
 
     // Store immutable version snapshot
     const versionId = `ver-${crypto.randomUUID().substring(0, 8)}`;
     db.prepare(`
       INSERT INTO scenario_versions (id, scenario_id, version, scenario_json, published_by, published_at, change_notes)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(versionId, id, currentVersion, JSON.stringify(s), author.id, now, changeNotes || 'Published release');
+    `).run(versionId, id, publishedVer, JSON.stringify(publishedSnap), author.id, now, changeNotes || 'Published release');
 
     // Update custom scenario status
     db.prepare(`
       UPDATE custom_scenarios SET
         is_published = 1, version = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextVersion, now, id);
+    `).run(nextDraftVer, now, id);
 
-    authService.logAudit(author.id, 'SCENARIO_PUBLISHED', 'SCENARIO', id, { version: currentVersion });
+    authService.logAudit(author.id, 'SCENARIO_PUBLISHED', 'SCENARIO', id, { version: publishedVer });
 
     return {
       success: true,
-      publishedVersion: currentVersion,
+      publishedVersion: publishedVer,
       scenario: this.getScenario(id)!,
     };
   }

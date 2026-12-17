@@ -44,6 +44,25 @@ export class DegradationPipeline {
     let dropped = false;
     let deliveryDelayMs = 0;
 
+    // ── Stage 0: Link Outage / Total Denial Guard ───────────────────────────
+    const linkStatus = this.commGraph.getLinkStatus(linkId);
+    const linkObj = this.commGraph.getLink(linkId);
+    if (!linkObj || linkStatus === 'DOWN' || (linkObj.jammingLevel ?? 0) >= 0.85) {
+      stages.push({
+        type: 'DROPOUT',
+        appliedAt: currentTick,
+        parameters: { linkId, status: linkStatus, jammingLevel: linkObj?.jammingLevel ?? 1 },
+        cause: 'Communication channel offline or totally jammed',
+        description: `Transmission blocked: bearer ${linkId} is ${linkStatus}`,
+      });
+      return {
+        processed: { ...processed, status: 'DROPPED' },
+        dropped: true,
+        stages,
+        deliveryDelayTicks: 0,
+      };
+    }
+
     // ── Stage 1: Dropout ────────────────────────────────────────────────────
     if (this.commGraph.shouldDropMessage(linkId, profile)) {
       dropped = true;

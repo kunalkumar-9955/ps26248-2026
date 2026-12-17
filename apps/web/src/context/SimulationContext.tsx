@@ -2,8 +2,35 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import type { PlayerRole, Message, TimedInject, Decision } from '@ps26248/schema';
 import type { UserProfile, TacticalState, RoomRecord } from '../types.js';
 import { audio } from '../utils/audio.js';
+import { useLocale } from './LocaleContext.js';
+import { useAnnouncer } from './AnnouncerContext.js';
+import {
+  buildQueuedAction,
+  clearPersistedQueue,
+  createClientActionId,
+  flushActionQueue,
+  loadPersistedQueue,
+  savePersistedQueue,
+  type QueuedActionItem,
+} from '../utils/networkQueue.js';
 
-interface SimulationContextValue {
+export type AppConnectionStatus = 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED' | 'SERVER_UNAVAILABLE';
+
+export type TrainingHubTab = 'PACKS' | 'CURRICULUM' | 'ASSESSMENT' | 'REVIEW' | 'HISTORY' | 'COMPARE' | 'ADAPTIVE';
+
+export interface BriefingTarget {
+  targetId: string;
+  sessionId?: string;
+  roomId?: string;
+}
+
+export interface TrainingRoomContext {
+  curriculumId?: string;
+  curriculumVersion?: number;
+  exerciseId?: string;
+}
+
+export interface SimulationContextValue {
   activeSessionId: string | null;
   currentRole: PlayerRole;
   currentUser: UserProfile | null;
@@ -20,8 +47,13 @@ interface SimulationContextValue {
   startSimulation: () => void;
   pauseSimulation: () => void;
   stepSimulation: () => void;
+  completeSimulation: () => Promise<any>;
   setTickRate: (rateMs: number) => void;
-  sendMessage: (toRole: string, content: string) => Promise<any>;
+  sendMessage: (
+    toRole: string,
+    content: string,
+    paceTier?: 'PRIMARY' | 'ALTERNATE' | 'CONTINGENCY' | 'EMERGENCY'
+  ) => Promise<any>;
   submitDecision: (decision: Partial<Decision>) => Promise<any>;
   submitDiagnosis: (params: {
     suspectedCause: any;
@@ -42,14 +74,25 @@ interface SimulationContextValue {
   openLobbyModal: () => void;
   closeLobbyModal: () => void;
   refreshRooms: () => Promise<void>;
-  createRoom: (name: string, scenarioId: string, limit?: number) => Promise<RoomRecord>;
+  createRoom: (name: string, scenarioId: string, limit?: number, trainingCtx?: TrainingRoomContext) => Promise<RoomRecord>;
   joinRoomByCode: (joinCode: string) => Promise<RoomRecord>;
   leaveCurrentRoom: () => Promise<void>;
   setMemberReady: (isReady: boolean) => Promise<void>;
   assignMemberRole: (targetUserId: string, role: PlayerRole) => Promise<void>;
   startRoomExercise: () => Promise<void>;
   pauseRoomExercise: () => Promise<void>;
-  switchOfficer: (user: UserProfile) => Promise<void>;
+  loginWithCredentials: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  isLoginModalOpen: boolean;
+  openLoginModal: () => void;
+  closeLoginModal: () => void;
+  isAdminOpsOpen: boolean;
+  openAdminOps: () => void;
+  closeAdminOps: () => void;
+  preselectedScenarioId: string | null;
+  preselectedTrainingCtx: TrainingRoomContext | null;
+  launchScenarioInLobby: (scenarioId: string, trainingCtx?: TrainingRoomContext) => void;
+  clearPreselectedScenario: () => void;
   // Phase 3: Replay state
   isReplayMode: boolean;
   replayTick: number;
@@ -61,7 +104,7 @@ interface SimulationContextValue {
   replayState: any | null;
   startReplay: (sessionId?: string) => Promise<void>;
   exitReplay: () => void;
-  seekReplay: (tick: number) => Promise<void>;
+  seekReplay: (tick: number, roleOverride?: PlayerRole, sessionOverride?: string) => Promise<void>;
   toggleReplayPlay: () => void;
   setReplaySpeed: (speed: number) => void;
   setReplayRole: (role: PlayerRole) => void;
@@ -76,33 +119,70 @@ interface SimulationContextValue {
   closeScenarioEditor: () => void;
   availableScenarios: any[];
   refreshScenarios: () => Promise<void>;
+  // Phase 9: Training Content, Curriculum & Assessment Hub
+  isTrainingHubOpen: boolean;
+  trainingHubTab: TrainingHubTab;
+  openTrainingHub: (tab?: TrainingHubTab) => void;
+  closeTrainingHub: () => void;
+  briefingTarget: BriefingTarget | null;
+  openBriefing: (targetId: string, sessionId?: string, roomId?: string) => void;
+  closeBriefing: () => void;
+  // Phase 10: Accessibility, Map Selection Sync & Connection Recovery
+  selectedMapTargetId: string | null;
+  setSelectedMapTargetId: (id: string | null) => void;
+  connectionError: string | null;
+  sessionExpired: boolean;
+  dismissSessionExpired: () => void;
+  retryWebSocket: () => void;
   authFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  // UI Redesign Telemetry Feeds (populated dynamically from real REST + WS APIs)
+  sessionDecisions?: any[];
+  sessionMessages?: any[];
+  sessionEvents?: any[];
+  completedProbes?: any[];
+  scheduledProbes?: any[];
+  refreshTelemetry?: () => Promise<void>;
+  // Application Network Resilience, Connection Quality & Offline Queue
+  connectionStatus?: AppConnectionStatus;
+  lastSyncAt?: string | null;
+  networkLatencyMs?: number | null;
+  reconnectAttempt?: number;
+  maxReconnectAttempts?: number;
+  emconState?: 'ACTIVE' | 'REDUCED' | 'SILENT';
+  setEmconMode?: (mode: 'ACTIVE' | 'REDUCED' | 'SILENT') => Promise<any>;
+  acknowledgeMessage?: (messageId: string) => Promise<any>;
+  queuedActions?: QueuedActionItem[];
+  retryQueuedActions?: () => Promise<void>;
+  discardQueuedAction?: (id: string) => void;
 }
 
-const SimulationContext = createContext<SimulationContextValue | null>(null);
+export const SimulationContext = createContext<SimulationContextValue | null>(null);
 
 export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeSessionId, setActiveSessionId] = useState<string>('ses-primary');
   const [currentRole, setCurrentRole] = useState<PlayerRole>('HQ_COMMANDER');
 
+  const [authToken, setAuthToken] = useState<string | null>(() => {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem('ps26248_auth_token') || null : null;
+    } catch {
+      return null;
+    }
+  });
+
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => {
     try {
+      if (typeof localStorage === 'undefined' || !localStorage.getItem('ps26248_auth_token')) return null;
       const saved = localStorage.getItem('ps26248_user');
       if (saved) return JSON.parse(saved);
     } catch {}
-    return {
-      id: 'usr-hq-cmd',
-      username: 'hq_cmd',
-      displayName: 'Brig. S. Sengupta (Joint Force Commander)',
-      rank: 'BRIGADIER',
-      defaultRole: 'HQ_COMMANDER',
-      systemRole: 'TRAINEE',
-    };
+    return null;
   });
 
-  const [authToken, setAuthToken] = useState<string | null>(() => {
-    return localStorage.getItem('ps26248_auth_token') || null;
-  });
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
+  const [isAdminOpsOpen, setIsAdminOpsOpen] = useState<boolean>(false);
+  const [preselectedScenarioId, setPreselectedScenarioId] = useState<string | null>(null);
+  const [preselectedTrainingCtx, setPreselectedTrainingCtx] = useState<TrainingRoomContext | null>(null);
 
   const [activeRoom, setActiveRoom] = useState<RoomRecord | null>(null);
   const [availableRooms, setAvailableRooms] = useState<RoomRecord[]>([]);
@@ -132,8 +212,61 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [editingScenarioId, setEditingScenarioId] = useState<string | null>(null);
   const [availableScenarios, setAvailableScenarios] = useState<any[]>([]);
 
+  // Phase 9: Training Hub & Role Briefing Modal state
+  const [isTrainingHubOpen, setIsTrainingHubOpen] = useState<boolean>(false);
+  const [trainingHubTab, setTrainingHubTab] = useState<TrainingHubTab>('PACKS');
+  const [briefingTarget, setBriefingTarget] = useState<BriefingTarget | null>(null);
+
+  // Phase 10: Human Factors, Accessibility & Recovery State
+  const { hydratePreferredLocale, t } = useLocale();
+  const { announce } = useAnnouncer();
+  const [selectedMapTargetId, setSelectedMapTargetId] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [wsReconnectNonce, setWsReconnectNonce] = useState<number>(0);
+
+  // Live role-scoped telemetry streams
+  const [sessionDecisions, setSessionDecisions] = useState<any[]>([]);
+  const [sessionMessages, setSessionMessages] = useState<any[]>([]);
+  const [sessionEvents, setSessionEvents] = useState<any[]>([]);
+  const [completedProbes, setCompletedProbes] = useState<any[]>([]);
+  const [scheduledProbes, setScheduledProbes] = useState<any[]>([]);
+
+  // Application network resilience & offline queue state
+  const MAX_RECONNECT_ATTEMPTS = 8;
+  const [connectionStatus, setConnectionStatus] = useState<AppConnectionStatus>('DISCONNECTED');
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [networkLatencyMs, setNetworkLatencyMs] = useState<number | null>(null);
+  const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
+  const [emconState, setEmconState] = useState<'ACTIVE' | 'REDUCED' | 'SILENT'>('ACTIVE');
+  const [queuedActions, setQueuedActions] = useState<QueuedActionItem[]>(() =>
+    loadPersistedQueue(currentUser?.id)
+  );
+  const pingSentAtRef = useRef<Map<string, number>>(new Map());
+  const isFlushingQueueRef = useRef<boolean>(false);
+  const queuedActionsRef = useRef<QueuedActionItem[]>(queuedActions);
+  queuedActionsRef.current = queuedActions;
+
+  useEffect(() => {
+    setQueuedActions(loadPersistedQueue(currentUser?.id));
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    if (currentUser?.id) {
+      savePersistedQueue(currentUser.id, queuedActions);
+    }
+  }, [currentUser?.id, queuedActions]);
+
+  const activeRoomId = activeRoom?.id || null;
+  const activeRoomIdRef = useRef<string | null>(activeRoomId);
+  activeRoomIdRef.current = activeRoomId;
+  const activeSessionIdRef = useRef<string>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const wsRef = useRef<WebSocket | null>(null);
+  const wsHasConnectedRef = useRef<boolean>(false);
+  const wsLastServerSeqRef = useRef<number>(0);
   const lastMsgCountRef = useRef<number>(0);
+  const lastDivergedRef = useRef<boolean>(false);
   const isReplayModeRef = useRef<boolean>(false);
   isReplayModeRef.current = isReplayMode;
 
@@ -143,55 +276,100 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     audio.setMuted(next);
   };
 
-  // Authenticated fetch helper
+  const clearAuthSession = useCallback(() => {
+    setAuthToken(null);
+    setCurrentUser(null);
+    setActiveRoom(null);
+    setTacticalState(null);
+    setActiveProbes([]);
+    setAarReport(null);
+    setIsAAROpen(false);
+    setIsAdminOpsOpen(false);
+    setIsTrainingHubOpen(false);
+    setBriefingTarget(null);
+    setPreselectedTrainingCtx(null);
+    setIsReplayMode(false);
+    setSessionDecisions([]);
+    setSessionMessages([]);
+    setSessionEvents([]);
+    setCompletedProbes([]);
+    setScheduledProbes([]);
+    clearPersistedQueue(currentUser?.id);
+    setQueuedActions([]);
+    setConnectionStatus('DISCONNECTED');
+    setLastSyncAt(null);
+    setNetworkLatencyMs(null);
+    setReconnectAttempt(0);
+    setEmconState('ACTIVE');
+    localStorage.removeItem('ps26248_auth_token');
+    localStorage.removeItem('ps26248_user');
+  }, [currentUser?.id]);
+
+  // Authenticated fetch helper (never sends spoofed x-user-role headers)
   const authFetch = useCallback(
-    (url: string, options: RequestInit = {}) => {
+    async (url: string, options: RequestInit = {}) => {
       const headers = new Headers(options.headers || {});
       if (authToken) {
         headers.set('Authorization', `Bearer ${authToken}`);
         headers.set('x-auth-token', authToken);
       }
-      headers.set('x-user-role', currentRole);
-      return fetch(url, { ...options, headers });
+      const res = await fetch(url, { ...options, headers });
+      if (res.status === 401 && authToken && !url.includes('/api/auth/login')) {
+        setSessionExpired(true);
+        announce(t('common.sessionExpiredBanner'), 'assertive', 'ERROR');
+        clearAuthSession();
+      }
+      return res;
     },
-    [authToken, currentRole]
+    [authToken, clearAuthSession, announce, t]
   );
 
-  // Initial authentication token bootstrap if none in localStorage
+  // Verify existing stored token via /api/auth/me on mount / token change
   useEffect(() => {
-    if (!authToken && currentUser) {
-      fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: currentUser.id }),
+    if (!authToken) return;
+    let cancelled = false;
+    fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.user) {
+          setCurrentUser(data.user);
+          localStorage.setItem('ps26248_user', JSON.stringify(data.user));
+          hydratePreferredLocale(data.user.preferredLang);
+          setCurrentRole((prev) => (activeRoom ? prev : data.user.defaultRole));
+        } else {
+          setSessionExpired(true);
+          clearAuthSession();
+        }
       })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.token) {
-            setAuthToken(data.token);
-            localStorage.setItem('ps26248_auth_token', data.token);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [authToken, currentUser]);
+      .catch(() => {
+        // Keep current state on transient network glitch; HTTP 401 triggers clearAuthSession above
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, clearAuthSession, hydratePreferredLocale]);
 
   const refreshSessions = useCallback(async () => {
+    if (!authToken) return;
     try {
       const res = await authFetch('/api/sessions');
       if (res.ok) {
         const data = await res.json();
         setAvailableSessions(data.sessions || []);
-        if (data.sessions && data.sessions.length > 0 && !data.sessions.find((s: any) => s.id === activeSessionId)) {
+        if (!activeRoomIdRef.current && data.sessions && data.sessions.length > 0 && !data.sessions.find((s: any) => s.id === activeSessionId)) {
           setActiveSessionId(data.sessions[0].id);
         }
       }
     } catch (err) {
       console.warn('API fetch sessions error:', err);
     }
-  }, [activeSessionId, authFetch]);
+  }, [activeSessionId, authToken, authFetch]);
 
   const refreshRooms = useCallback(async () => {
+    if (!authToken) return;
     try {
       const res = await authFetch('/api/rooms');
       if (res.ok) {
@@ -201,9 +379,10 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (err) {
       console.warn('Failed to fetch rooms:', err);
     }
-  }, [authFetch]);
+  }, [authToken, authFetch]);
 
   const refreshScenarios = useCallback(async () => {
+    if (!authToken) return;
     try {
       const res = await authFetch('/api/scenarios?includeArchived=true');
       if (res.ok) {
@@ -213,7 +392,7 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch (err) {
       console.warn('Failed to fetch scenarios:', err);
     }
-  }, [authFetch]);
+  }, [authToken, authFetch]);
 
   const openScenarioEditor = useCallback((id?: string) => {
     setEditingScenarioId(id || null);
@@ -226,161 +405,460 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, []);
 
   useEffect(() => {
+    if (!authToken) return;
     refreshSessions();
     refreshRooms();
     refreshScenarios();
-  }, [refreshSessions, refreshRooms, refreshScenarios]);
+  }, [authToken, refreshSessions, refreshRooms, refreshScenarios]);
 
-  // Connect authenticated WebSocket when activeSessionId, currentRole, or activeRoom changes
-  useEffect(() => {
-    if (wsRef.current) {
-      wsRef.current.close();
+  const refreshTelemetry = useCallback(async () => {
+    if (!authToken || !activeSessionId) return;
+    try {
+      const [decRes, msgRes, prbRes] = await Promise.all([
+        authFetch(`/api/decisions/${activeSessionId}`),
+        authFetch(`/api/messages/${activeSessionId}`),
+        authFetch(`/api/probes/${activeSessionId}`),
+      ]);
+      if (decRes.ok) {
+        const dd = await decRes.json().catch(() => ({}));
+        if (Array.isArray(dd.decisions)) setSessionDecisions(dd.decisions);
+      }
+      if (msgRes.ok) {
+        const md = await msgRes.json().catch(() => ({}));
+        if (Array.isArray(md.messages)) setSessionMessages(md.messages);
+      }
+      if (prbRes.ok) {
+        const pd = await prbRes.json().catch(() => ({}));
+        if (Array.isArray(pd.allScheduledProbes)) {
+          setScheduledProbes(pd.allScheduledProbes);
+        }
+        if (pd.activeProbes && pd.activeProbes.length > 0) {
+          setActiveProbes(pd.activeProbes);
+        }
+      }
+    } catch {
+      // Safe silent fallback on polling error
     }
+  }, [authToken, activeSessionId, authFetch]);
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.host || 'localhost:3000';
-    const roomIdParam = activeRoom?.id ? `&roomId=${activeRoom.id}` : '';
-    const tokenParam = authToken ? `&token=${authToken}` : '';
-    const wsUrl = `${protocol}//${host}/ws/session?sessionId=${activeSessionId || ''}&role=${currentRole}&userId=${currentUser?.id || 'usr-white-cell'}${roomIdParam}${tokenParam}`;
+  const retryQueuedActions = useCallback(async () => {
+    if (!authToken || !activeSessionId || isFlushingQueueRef.current) return;
+    if (queuedActionsRef.current.filter((q) => q.status === 'QUEUED_LOCAL').length === 0) return;
+    isFlushingQueueRef.current = true;
+    try {
+      const res = await flushActionQueue(
+        queuedActionsRef.current,
+        authFetch,
+        activeSessionId,
+        currentUser?.id,
+        refreshTelemetry
+      );
+      setQueuedActions(res.updatedQueue);
+      if (res.acceptedCount > 0) {
+        announce(`Synchronized ${res.acceptedCount} queued action(s) with server.`, 'polite', 'SIM');
+      }
+      if (res.rejectedCount > 0 || res.expiredCount > 0) {
+        announce(`Queue notice: ${res.rejectedCount} rejected, ${res.expiredCount} expired.`, 'assertive', 'ALERT');
+      }
+    } finally {
+      isFlushingQueueRef.current = false;
+    }
+  }, [authToken, activeSessionId, authFetch, currentUser?.id, refreshTelemetry, announce]);
 
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+  const discardQueuedAction = useCallback((id: string) => {
+    setQueuedActions((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
-    ws.onopen = () => {
-      setIsConnected(true);
-      console.log(`[WS] Authenticated as ${currentRole} (User: ${currentUser?.displayName})`);
-      audio.playRadarBlip();
+  const refreshTelemetryRef = useRef(refreshTelemetry);
+  refreshTelemetryRef.current = refreshTelemetry;
+  const retryQueuedActionsRef = useRef(retryQueuedActions);
+  retryQueuedActionsRef.current = retryQueuedActions;
+
+  // Browser online/offline listener keeps application network status strictly accurate
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOffline = () => {
+      setIsConnected(false);
+      setConnectionStatus('DISCONNECTED');
+      setConnectionError(t('common.offlineBanner'));
+      announce(t('common.offlineBanner'), 'assertive', 'ALERT');
     };
-
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-
-        if (data.type === 'AUTH_SUCCESS') {
-          console.log(`[WS-AUTH] Connected: Role confirmed as ${data.role}`);
-          if (data.role && data.role !== currentRole) {
-            setCurrentRole(data.role);
-          }
-          return;
-        }
-
-        if (data.type === 'ROOM_PRESENCE_UPDATE' || data.type === 'ROOM_ROSTER') {
-          // Refresh room roster and presence
-          if (activeRoom) {
-            authFetch(`/api/rooms/${activeRoom.id}`)
-              .then((r) => r.json())
-              .then((d) => {
-                if (d.room) setActiveRoom(d.room);
-              })
-              .catch(() => {});
-          }
-          return;
-        }
-
-        if (data.type === 'EXERCISE_STATUS') {
-          if (data.sessionId) {
-            setActiveSessionId(data.sessionId);
-          }
-          if (data.status === 'RUNNING') {
-            setIsLobbyModalOpen(false); // Seamless switch into tactical radar!
-          }
-          return;
-        }
-
-        if (isReplayModeRef.current) return;
-
-        if (data.type === 'BELIEF_TICK') {
-          setTacticalState((prev) => ({
-            sessionId: data.sessionId,
-            scenarioTitle: prev?.scenarioTitle || 'Operational Scenario',
-            tick: data.tick,
-            maxTicks: data.maxTicks,
-            status: data.status,
-            role: data.role,
-            divergence: data.divergence || 0,
-            beliefTracks: data.beliefState?.tracks || [],
-            commLinks: data.commLinks || [],
-            unreadMessages: data.unreadMessages || [],
-          }));
-
-          const msgCount = data.unreadMessages?.length || 0;
-          if (msgCount > lastMsgCountRef.current) {
-            audio.playRadioSquelch();
-          }
-          lastMsgCountRef.current = msgCount;
-        } else if (data.type === 'GROUND_TRUTH_TICK') {
-          setTacticalState((prev) => ({
-            sessionId: data.sessionId,
-            scenarioTitle: prev?.scenarioTitle || 'Operational Scenario (White Cell Director)',
-            tick: data.tick,
-            maxTicks: data.maxTicks,
-            status: data.status,
-            role: 'WHITE_CELL_DIRECTOR',
-            divergence: 0,
-            beliefTracks: [],
-            commLinks: data.allCommLinks || [],
-            unreadMessages: [],
-            groundTruth: {
-              entities: data.groundTruth?.entities || [],
-              commLinks: data.allCommLinks || [],
-              commNodes: data.allNodes || [],
-              events: data.events || [],
-            },
-          }));
-        } else if (data.type === 'SESSION_META') {
-          setTacticalState((prev) => (prev ? { ...prev, status: data.status, tick: data.currentTick } : null));
-        }
-      } catch (err) {
-        console.error('Error handling WebSocket message:', err);
+    const onOnline = () => {
+      if (authToken) {
+        setConnectionStatus('RECONNECTING');
+        setWsReconnectNonce((n) => n + 1);
       }
     };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [authToken, t, announce]);
 
-    ws.onclose = () => {
+  // Connect authenticated WebSocket without placing token in URL query string
+  useEffect(() => {
+    if (!authToken) {
       setIsConnected(false);
+      setConnectionStatus('DISCONNECTED');
+      return;
+    }
+
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let reconnectDelay = 1000;
+    let attemptCount = 0;
+
+    const createClientEventId = (prefix: string) => createClientActionId(prefix);
+
+    const connect = () => {
+      if (disposed) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsConnected(false);
+        setConnectionStatus('DISCONNECTED');
+        setConnectionError(t('common.offlineBanner'));
+        return;
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+      }
+
+      if (typeof window === 'undefined' || !window.location.host) {
+        return;
+      }
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const host = window.location.host;
+      const wsUrl = `${protocol}//${host}/ws/session`;
+
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        const isReconnect = wsHasConnectedRef.current;
+        wsHasConnectedRef.current = true;
+        wsLastServerSeqRef.current = 0;
+        reconnectDelay = 1000;
+        attemptCount = 0;
+        setReconnectAttempt(0);
+        ws.send(JSON.stringify({
+          type: 'AUTH',
+          token: authToken,
+          roomId: activeRoom?.id || null,
+          sessionId: activeSessionId || null,
+          reconnect: isReconnect,
+        }));
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            const pingId = createClientEventId('ping');
+            pingSentAtRef.current.set(pingId, Date.now());
+            if (pingSentAtRef.current.size > 20) {
+              const oldest = pingSentAtRef.current.keys().next().value;
+              if (oldest) pingSentAtRef.current.delete(oldest);
+            }
+            ws.send(JSON.stringify({ type: 'PING', clientEventId: pingId }));
+          }
+        }, 15000);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+
+          if (data.type === 'PONG') {
+            if (typeof data.clientEventId === 'string' && pingSentAtRef.current.has(data.clientEventId)) {
+              const sentAt = pingSentAtRef.current.get(data.clientEventId)!;
+              pingSentAtRef.current.delete(data.clientEventId);
+              setNetworkLatencyMs(Math.max(1, Date.now() - sentAt));
+            }
+            setLastSyncAt(new Date().toISOString());
+            return;
+          }
+
+          if (data.type === 'ACK') {
+            setLastSyncAt(new Date().toISOString());
+            return;
+          }
+
+          if (typeof data.serverSeq === 'number') {
+            if (data.serverSeq <= wsLastServerSeqRef.current && data.type === 'BELIEF_TICK') {
+              return;
+            }
+            wsLastServerSeqRef.current = Math.max(wsLastServerSeqRef.current, data.serverSeq);
+          }
+
+          if (data.type === 'AUTH_SUCCESS') {
+            setIsConnected(true);
+            setConnectionStatus('CONNECTED');
+            setConnectionError(null);
+            setSessionExpired(false);
+            setReconnectAttempt(0);
+            setLastSyncAt(new Date().toISOString());
+            audio.playRadarBlip();
+            announce(t('header.datalinkLive'), 'polite', 'SIM');
+            if (data.role && data.role !== currentRole) {
+              setCurrentRole(data.role);
+            }
+            if ((data.reconnectRecovered || activeSessionId) && ws.readyState === WebSocket.OPEN && activeSessionId) {
+              ws.send(JSON.stringify({ type: 'REQUEST_SYNC', sessionId: activeSessionId }));
+            }
+            void refreshTelemetryRef.current();
+            void retryQueuedActionsRef.current();
+            return;
+          }
+
+          if (data.type === 'ERROR') {
+            if (data.code === 'SESSION_EXPIRED' || data.code === 'UNAUTHORIZED') {
+              setSessionExpired(true);
+              setConnectionStatus('DISCONNECTED');
+              announce(t('common.sessionExpiredBanner'), 'assertive', 'ERROR');
+              clearAuthSession();
+            }
+            return;
+          }
+
+          if (data.type === 'ROOM_PRESENCE_UPDATE' || data.type === 'ROOM_ROSTER') {
+            const targetRoomId = data.roomId || activeRoomIdRef.current;
+            if (targetRoomId && activeRoomIdRef.current === targetRoomId) {
+              authFetch(`/api/rooms/${targetRoomId}`)
+                .then((r) => r.json())
+                .then((d) => {
+                  if (d.room) {
+                    setActiveRoom(d.room);
+                    if (d.room.sessionId && d.room.sessionId !== activeSessionIdRef.current) {
+                      setActiveSessionId(d.room.sessionId);
+                    }
+                    if (d.room.status === 'RUNNING') {
+                      setIsLobbyModalOpen(false);
+                    }
+                  }
+                })
+                .catch(() => {});
+            }
+            return;
+          }
+
+          if (data.type === 'EXERCISE_STATUS') {
+            if (data.sessionId) {
+              setActiveSessionId(data.sessionId);
+            }
+            setActiveRoom((prev) =>
+              prev && (!data.roomId || prev.id === data.roomId)
+                ? {
+                    ...prev,
+                    status: data.status || prev.status,
+                    sessionId: data.sessionId || prev.sessionId,
+                  }
+                : prev
+            );
+            if (data.status === 'RUNNING') {
+              setIsLobbyModalOpen(false);
+            }
+            return;
+          }
+
+          if (isReplayModeRef.current) return;
+
+          if (data.type === 'BELIEF_TICK') {
+            setLastSyncAt(new Date().toISOString());
+            if (data.emconState) setEmconState(data.emconState);
+            setTacticalState((prev) => ({
+              sessionId: data.sessionId,
+              scenarioTitle: data.scenarioTitle || prev?.scenarioTitle || 'Operational Scenario',
+              tick: data.tick,
+              maxTicks: data.maxTicks,
+              status: data.status,
+              role: data.role,
+              divergence: data.divergence || 0,
+              beliefTracks: data.beliefState?.tracks || [],
+              commLinks: data.commLinks || [],
+              unreadMessages: data.unreadMessages || [],
+            }));
+
+            const msgCount = data.unreadMessages?.length || 0;
+            if (msgCount > lastMsgCountRef.current) {
+              audio.playRadioSquelch();
+              announce(t('comms.deliveredSuccess'), 'polite', 'COMMS');
+            }
+            lastMsgCountRef.current = msgCount;
+
+            const divergedNow = (data.divergence || 0) > 0.4;
+            if (divergedNow && !lastDivergedRef.current) {
+              announce(t('map.divergenceAlertTitle'), 'assertive', 'ALERT');
+            }
+            lastDivergedRef.current = divergedNow;
+          } else if (data.type === 'GROUND_TRUTH_TICK') {
+            setLastSyncAt(new Date().toISOString());
+            if (data.emconState) setEmconState(data.emconState);
+            setTacticalState((prev) => ({
+              sessionId: data.sessionId,
+              scenarioTitle: prev?.scenarioTitle || 'Operational Scenario (White Cell Director)',
+              tick: data.tick,
+              maxTicks: data.maxTicks,
+              status: data.status,
+              role: 'WHITE_CELL_DIRECTOR',
+              divergence: 0,
+              beliefTracks: [],
+              commLinks: data.allCommLinks || [],
+              unreadMessages: [],
+              groundTruth: {
+                entities: data.groundTruth?.entities || [],
+                commLinks: data.allCommLinks || [],
+                commNodes: data.allNodes || [],
+                events: data.events || [],
+              },
+            }));
+            if (Array.isArray(data.events) && data.events.length > 0) {
+              setSessionEvents(data.events.slice(-120));
+            }
+          } else if (data.type === 'SESSION_META') {
+            setLastSyncAt(new Date().toISOString());
+            setTacticalState((prev) => (prev ? { ...prev, status: data.status, tick: data.currentTick } : null));
+          }
+        } catch (err) {
+          console.error('Error handling WebSocket message:', err);
+        }
+      };
+
+      ws.onclose = (ev) => {
+        setIsConnected(false);
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (disposed || ev.code === 4001 || ev.code === 4003) {
+          setConnectionStatus('DISCONNECTED');
+          if (ev.code === 4001) {
+            setSessionExpired(true);
+            announce(t('common.sessionExpiredBanner'), 'assertive', 'ERROR');
+            clearAuthSession();
+          }
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setConnectionStatus('DISCONNECTED');
+          setConnectionError(t('common.offlineBanner'));
+          return;
+        }
+        attemptCount++;
+        setReconnectAttempt(attemptCount);
+        if (attemptCount > MAX_RECONNECT_ATTEMPTS) {
+          setConnectionStatus('SERVER_UNAVAILABLE');
+          setConnectionError(t('common.serverUnavailableBanner'));
+          announce(t('common.serverUnavailableBanner'), 'assertive', 'ERROR');
+          return;
+        }
+        setConnectionStatus('RECONNECTING');
+        setConnectionError(t('common.reconnectingBanner'));
+        announce(t('common.reconnectingBanner'), 'assertive', 'ALERT');
+        const jitterMs = Math.floor(Math.random() * 450);
+        reconnectTimer = setTimeout(() => {
+          reconnectDelay = Math.min(10000, reconnectDelay * 2);
+          connect();
+        }, reconnectDelay + jitterMs);
+      };
+
+      ws.onerror = () => {
+        setIsConnected(false);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setConnectionStatus('DISCONNECTED');
+          setConnectionError(t('common.offlineBanner'));
+        }
+      };
     };
 
-    ws.onerror = () => {
-      setIsConnected(false);
-    };
+    connect();
 
     return () => {
-      ws.close();
+      disposed = true;
+      if (pingTimer) clearInterval(pingTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
     };
-  }, [activeSessionId, currentRole, currentUser, activeRoom, authToken, authFetch]);
+  }, [activeSessionId, currentRole, activeRoomId, authToken, authFetch, clearAuthSession, wsReconnectNonce, announce, t]);
 
-  // Periodic active probes polling
+  // Periodic active probes & authorized decision/message telemetry sync
   useEffect(() => {
-    if (!activeSessionId) return;
+    if (!authToken || !activeSessionId) return;
+
+    void refreshTelemetry();
 
     const interval = setInterval(async () => {
       try {
         const res = await authFetch(`/api/probes/${activeSessionId}`);
         if (res.ok) {
           const data = await res.json();
+          if (Array.isArray(data.allScheduledProbes)) {
+            setScheduledProbes(data.allScheduledProbes);
+          }
           if (data.activeProbes && data.activeProbes.length > 0) {
-            setActiveProbes(data.activeProbes);
+            setActiveProbes((prev) => {
+              if (prev.length === 0) {
+                announce(t('probe.title'), 'assertive', 'ALERT');
+              }
+              return data.activeProbes;
+            });
             audio.playAlert();
           } else {
             setActiveProbes([]);
           }
         }
+        const [decRes, msgRes] = await Promise.all([
+          authFetch(`/api/decisions/${activeSessionId}`),
+          authFetch(`/api/messages/${activeSessionId}`),
+        ]);
+        if (decRes.ok) {
+          const dd = await decRes.json().catch(() => ({}));
+          if (Array.isArray(dd.decisions)) setSessionDecisions(dd.decisions);
+        }
+        if (msgRes.ok) {
+          const md = await msgRes.json().catch(() => ({}));
+          if (Array.isArray(md.messages)) setSessionMessages(md.messages);
+        }
       } catch {}
     }, 4000);
 
     return () => clearInterval(interval);
-  }, [activeSessionId, authFetch]);
+  }, [authToken, activeSessionId, authFetch, refreshTelemetry]);
 
   // ─── Room & Lobby Operations ───────────────────────────────────────────────
 
-  const createRoom = async (name: string, scenarioId: string, limit = 8): Promise<RoomRecord> => {
+  const createRoom = async (
+    name: string,
+    scenarioId: string,
+    limit = 8,
+    trainingCtx?: TrainingRoomContext
+  ): Promise<RoomRecord> => {
     const res = await authFetch('/api/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, scenarioId, participantLimit: limit }),
+      body: JSON.stringify({
+        name,
+        scenarioId,
+        participantLimit: limit,
+        ...(trainingCtx?.curriculumId ? { curriculumId: trainingCtx.curriculumId } : {}),
+        ...(typeof trainingCtx?.curriculumVersion === 'number'
+          ? { curriculumVersion: trainingCtx.curriculumVersion }
+          : {}),
+        ...(trainingCtx?.exerciseId ? { exerciseId: trainingCtx.exerciseId } : {}),
+      }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to create exercise room');
     setActiveRoom(data.room);
+    setActiveSessionId(data.room.sessionId || '');
+    setTacticalState(null);
+    setSessionDecisions([]);
+    setSessionMessages([]);
+    setSessionEvents([]);
     setCurrentRole('WHITE_CELL_DIRECTOR');
     refreshRooms();
     return data.room;
@@ -395,6 +873,11 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to join exercise room');
     setActiveRoom(data.room);
+    setActiveSessionId(data.room.sessionId || '');
+    setTacticalState(null);
+    setSessionDecisions([]);
+    setSessionMessages([]);
+    setSessionEvents([]);
     const myMember = data.room.members.find((m: any) => m.userId === currentUser?.id);
     if (myMember) {
       setCurrentRole(myMember.assignedRole);
@@ -454,25 +937,45 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (res.ok) setActiveRoom(data.room);
   };
 
-  const switchOfficer = async (user: UserProfile) => {
-    try {
-      const res = await fetch('/api/auth/login', {
+  const loginWithCredentials = async (username: string, password: string) => {
+    if (authToken) {
+      await fetch('/api/auth/logout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setAuthToken(data.token);
-        setCurrentUser(data.user);
-        setCurrentRole(data.user.defaultRole);
-        localStorage.setItem('ps26248_auth_token', data.token);
-        localStorage.setItem('ps26248_user', JSON.stringify(data.user));
-        audio.playRadarBlip();
-      }
-    } catch (err) {
-      console.error('Failed to authenticate switched officer:', err);
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
     }
+
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.token || !data?.user) {
+      throw new Error(data?.error || 'Invalid credentials or rate limited');
+    }
+
+    setAuthToken(data.token);
+    setCurrentUser(data.user);
+    setCurrentRole(data.user.defaultRole);
+    setSessionExpired(false);
+    setConnectionError(null);
+    hydratePreferredLocale(data.user.preferredLang);
+    setActiveRoom(null);
+    setTacticalState(null);
+    localStorage.setItem('ps26248_auth_token', data.token);
+    localStorage.setItem('ps26248_user', JSON.stringify(data.user));
+    audio.playRadarBlip();
+  };
+
+  const logout = async () => {
+    if (authToken) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    clearAuthSession();
   };
 
   // ─── Simulation Controls ───────────────────────────────────────────────────
@@ -509,37 +1012,211 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     });
   };
 
-  const sendMessage = async (toRole: string, content: string) => {
-    audio.playRadioSquelch();
-    const res = await authFetch(`/api/messages/${activeSessionId}/send`, {
+  const completeSimulation = async () => {
+    if (!activeSessionId) return null;
+    const res = await authFetch(`/api/sessions/${activeSessionId}/complete`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to complete exercise');
+    }
+    setTacticalState((prev) => (prev ? { ...prev, status: 'COMPLETED' } : null));
+    await refreshSessions();
+    return data;
+  };
+
+  const enqueueOfflineAction = (params: {
+    id: string;
+    kind: 'DECISION' | 'MESSAGE' | 'DIAGNOSIS';
+    endpoint: string;
+    payload: Record<string, any>;
+    summary: string;
+  }) => {
+    if (!activeSessionId || !currentUser?.id) return null;
+    const item = buildQueuedAction({
+      id: params.id,
+      kind: params.kind,
+      sessionId: activeSessionId,
+      userId: currentUser.id,
+      role: currentRole,
+      endpoint: params.endpoint,
+      payload: params.payload,
+      summary: params.summary,
+    });
+    setQueuedActions((prev) => [...prev, item].slice(-50));
+    announce(t('common.queuedLocalNotice'), 'polite', 'ALERT');
+    return item;
+  };
+
+  const setEmconMode = async (mode: 'ACTIVE' | 'REDUCED' | 'SILENT') => {
+    if (!activeSessionId) return { error: 'No active session' };
+    const res = await authFetch(`/api/sessions/${activeSessionId}/emcon`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fromRole: currentRole,
-        toRole,
-        content,
-      }),
+      body: JSON.stringify({ emconState: mode }),
     });
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data?.error) {
+      setEmconState(mode);
+    }
+    return data;
+  };
+
+  const acknowledgeMessage = async (messageId: string) => {
+    if (!activeSessionId) return { error: 'No active session' };
+    const res = await authFetch(`/api/messages/${activeSessionId}/${encodeURIComponent(messageId)}/ack`, {
+      method: 'POST',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && !data?.error) {
+      void refreshTelemetry();
+    }
+    return data;
+  };
+
+  const sendMessage = async (
+    toRole: string,
+    content: string,
+    paceTier?: 'PRIMARY' | 'ALTERNATE' | 'CONTINGENCY' | 'EMERGENCY'
+  ) => {
+    audio.playRadioSquelch();
+    const clientEventId = createClientActionId('msg');
+    const endpoint = `/api/messages/${activeSessionId}/send`;
+    const bodyPayload = {
+      toRole,
+      content,
+      clientEventId,
+      ...(paceTier ? { paceTier } : {}),
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const q = enqueueOfflineAction({
+        id: clientEventId,
+        kind: 'MESSAGE',
+        endpoint,
+        payload: bodyPayload,
+        summary: `Radio [${paceTier || 'PRIMARY'}] ➔ ${toRole}: ${content.slice(0, 60)}`,
+      });
+      return {
+        queuedLocally: true,
+        serverAccepted: false,
+        status: 'QUEUED_LOCAL',
+        clientEventId,
+        queuedItem: q,
+      };
+    }
+
+    try {
+      const res = await authFetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': clientEventId,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      if (res.status >= 500) {
+        enqueueOfflineAction({
+          id: clientEventId,
+          kind: 'MESSAGE',
+          endpoint,
+          payload: bodyPayload,
+          summary: `Radio [${paceTier || 'PRIMARY'}] ➔ ${toRole}: ${content.slice(0, 60)}`,
+        });
+        return { queuedLocally: true, serverAccepted: false, status: 'QUEUED_LOCAL', clientEventId };
+      }
+      if (res.ok && !data?.error) {
+        setLastSyncAt(new Date().toISOString());
+        void refreshTelemetry();
+      }
+      return data;
+    } catch {
+      enqueueOfflineAction({
+        id: clientEventId,
+        kind: 'MESSAGE',
+        endpoint,
+        payload: bodyPayload,
+        summary: `Radio [${paceTier || 'PRIMARY'}] ➔ ${toRole}: ${content.slice(0, 60)}`,
+      });
+      return {
+        queuedLocally: true,
+        serverAccepted: false,
+        status: 'QUEUED_LOCAL',
+        clientEventId,
+      };
+    }
   };
 
   const submitDecision = async (decision: any) => {
     audio.playTeletypeClick();
-    const res = await authFetch(`/api/decisions/${activeSessionId}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        role: currentRole,
-        userId: currentUser?.id,
-        decisionType: decision.decisionType,
-        targetEntityId: decision.targetEntityId,
-        parameters: decision.parameters || {},
-        rationale: decision.rationale,
-        confidence: decision.confidence,
-        assessedInfoQuality: decision.assessedInfoQuality,
-      }),
-    });
-    return res.json();
+    const clientEventId = createClientActionId('dec');
+    const endpoint = `/api/decisions/${activeSessionId}`;
+    const bodyPayload = {
+      decisionType: decision.decisionType,
+      targetEntityId: decision.targetEntityId,
+      parameters: decision.parameters || {},
+      rationale: decision.rationale,
+      confidence: decision.confidence,
+      assessedInfoQuality: decision.assessedInfoQuality,
+      clientEventId,
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueOfflineAction({
+        id: clientEventId,
+        kind: 'DECISION',
+        endpoint,
+        payload: bodyPayload,
+        summary: `Order [${decision.decisionType}]: ${String(decision.rationale || '').slice(0, 60)}`,
+      });
+      return {
+        queuedLocally: true,
+        serverAccepted: false,
+        status: 'QUEUED_LOCAL',
+        clientEventId,
+      };
+    }
+
+    try {
+      const res = await authFetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': clientEventId,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      if (res.status >= 500) {
+        enqueueOfflineAction({
+          id: clientEventId,
+          kind: 'DECISION',
+          endpoint,
+          payload: bodyPayload,
+          summary: `Order [${decision.decisionType}]: ${String(decision.rationale || '').slice(0, 60)}`,
+        });
+        return { queuedLocally: true, serverAccepted: false, status: 'QUEUED_LOCAL', clientEventId };
+      }
+      if (res.ok && !data?.error) {
+        setLastSyncAt(new Date().toISOString());
+        void refreshTelemetry();
+      }
+      return data;
+    } catch {
+      enqueueOfflineAction({
+        id: clientEventId,
+        kind: 'DECISION',
+        endpoint,
+        payload: bodyPayload,
+        summary: `Order [${decision.decisionType}]: ${String(decision.rationale || '').slice(0, 60)}`,
+      });
+      return {
+        queuedLocally: true,
+        serverAccepted: false,
+        status: 'QUEUED_LOCAL',
+        clientEventId,
+      };
+    }
   };
 
   const submitDiagnosis = async (params: {
@@ -549,16 +1226,53 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     remediationAttempted: string;
   }) => {
     audio.playTeletypeClick();
-    const res = await authFetch(`/api/diagnoses/${activeSessionId}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        role: currentRole,
-        userId: currentUser?.id,
-        ...params,
-      }),
-    });
-    return res.json();
+    const clientEventId = createClientActionId('diag');
+    const endpoint = `/api/diagnoses/${activeSessionId}`;
+    const bodyPayload = { ...params, clientEventId };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueOfflineAction({
+        id: clientEventId,
+        kind: 'DIAGNOSIS',
+        endpoint,
+        payload: bodyPayload,
+        summary: `Triage [${params.suspectedCause}]: ${params.evidenceText.slice(0, 50)}`,
+      });
+      return { queuedLocally: true, serverAccepted: false, status: 'QUEUED_LOCAL', clientEventId };
+    }
+
+    try {
+      const res = await authFetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': clientEventId,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      if (res.status >= 500) {
+        enqueueOfflineAction({
+          id: clientEventId,
+          kind: 'DIAGNOSIS',
+          endpoint,
+          payload: bodyPayload,
+          summary: `Triage [${params.suspectedCause}]: ${params.evidenceText.slice(0, 50)}`,
+        });
+        return { queuedLocally: true, serverAccepted: false, status: 'QUEUED_LOCAL', clientEventId };
+      }
+      if (res.ok && !data?.error) setLastSyncAt(new Date().toISOString());
+      return data;
+    } catch {
+      enqueueOfflineAction({
+        id: clientEventId,
+        kind: 'DIAGNOSIS',
+        endpoint,
+        payload: bodyPayload,
+        summary: `Triage [${params.suspectedCause}]: ${params.evidenceText.slice(0, 50)}`,
+      });
+      return { queuedLocally: true, serverAccepted: false, status: 'QUEUED_LOCAL', clientEventId };
+    }
   };
 
   const respondToProbe = async (probeId: string, question: string, level: number, answer: string) => {
@@ -575,8 +1289,23 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         responseTimeMs: 3500,
       }),
     });
-    setActiveProbes((prev) => prev.filter((p) => p.id !== probeId));
-    return res.json();
+    const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    if (res.ok && !data?.error) {
+      setActiveProbes((prev) => prev.filter((p) => p.id !== probeId));
+      setCompletedProbes((prev) => [
+        {
+          id: probeId,
+          question,
+          level,
+          responseText: answer,
+          score: data.score,
+          tick: tacticalState?.tick ?? 0,
+          answeredAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    }
+    return data;
   };
 
   const triggerInject = async (inject: TimedInject) => {
@@ -620,7 +1349,8 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       const data = await res.json();
       setReplayMetadata(data.metadata);
-      setReplayMaxTicks(data.metadata.totalTicks || 600);
+      const effectiveTotal = data.metadata.currentTick ?? data.metadata.totalTicks ?? 0;
+      setReplayMaxTicks(Math.max(1, effectiveTotal));
       setReplayTick(0);
       setReplayRole(currentRole);
       setIsReplayMode(true);
@@ -664,11 +1394,11 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           role: 'WHITE_CELL_DIRECTOR',
           divergence: 0,
           beliefTracks: [],
-          commLinks: state.groundTruth?.commLinks || [],
+          commLinks: state.groundTruth?.commLinks || state.commLinks || [],
           unreadMessages: [],
           groundTruth: {
             entities: state.groundTruth?.entities || [],
-            commLinks: state.groundTruth?.commLinks || [],
+            commLinks: state.groundTruth?.commLinks || state.commLinks || [],
             commNodes: state.groundTruth?.commNodes || [],
             events: [],
           },
@@ -777,7 +1507,11 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         availableRooms,
         isLobbyModalOpen,
         openLobbyModal: () => setIsLobbyModalOpen(true),
-        closeLobbyModal: () => setIsLobbyModalOpen(false),
+        closeLobbyModal: () => {
+          setIsLobbyModalOpen(false);
+          setPreselectedScenarioId(null);
+          setPreselectedTrainingCtx(null);
+        },
         refreshRooms,
         createRoom,
         joinRoomByCode,
@@ -786,7 +1520,26 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         assignMemberRole,
         startRoomExercise,
         pauseRoomExercise,
-        switchOfficer,
+        loginWithCredentials,
+        logout,
+        isLoginModalOpen,
+        openLoginModal: () => setIsLoginModalOpen(true),
+        closeLoginModal: () => setIsLoginModalOpen(false),
+        isAdminOpsOpen,
+        openAdminOps: () => setIsAdminOpsOpen(true),
+        closeAdminOps: () => setIsAdminOpsOpen(false),
+        preselectedScenarioId,
+        preselectedTrainingCtx,
+        launchScenarioInLobby: (scenarioId: string, trainingCtx?: TrainingRoomContext) => {
+          setPreselectedScenarioId(scenarioId);
+          setPreselectedTrainingCtx(trainingCtx || null);
+          setIsScenarioLibraryOpen(false);
+          setIsTrainingHubOpen(false);
+          setIsLobbyModalOpen(true);
+        },
+        clearPreselectedScenario: () => {
+          setPreselectedScenarioId(null);
+        },
         // Phase 3 replay
         isReplayMode,
         replayTick,
@@ -813,7 +1566,51 @@ export const SimulationProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         closeScenarioEditor,
         availableScenarios,
         refreshScenarios,
+        // Phase 9 additions
+        completeSimulation,
+        isTrainingHubOpen,
+        trainingHubTab,
+        openTrainingHub: (tab: TrainingHubTab = 'PACKS') => {
+          setTrainingHubTab(tab);
+          setIsTrainingHubOpen(true);
+        },
+        closeTrainingHub: () => setIsTrainingHubOpen(false),
+        briefingTarget,
+        openBriefing: (targetId: string, sessionId?: string, roomId?: string) => {
+          setBriefingTarget({
+            targetId,
+            ...(sessionId ? { sessionId } : {}),
+            ...(roomId ? { roomId } : {}),
+          });
+        },
+        closeBriefing: () => setBriefingTarget(null),
+        selectedMapTargetId,
+        setSelectedMapTargetId,
+        connectionError,
+        sessionExpired,
+        dismissSessionExpired: () => setSessionExpired(false),
+        retryWebSocket: () => {
+          setConnectionError(null);
+          setWsReconnectNonce((n) => n + 1);
+        },
         authFetch,
+        sessionDecisions,
+        sessionMessages,
+        sessionEvents,
+        completedProbes,
+        scheduledProbes,
+        refreshTelemetry,
+        connectionStatus,
+        lastSyncAt,
+        networkLatencyMs,
+        reconnectAttempt,
+        maxReconnectAttempts: MAX_RECONNECT_ATTEMPTS,
+        emconState,
+        setEmconMode,
+        acknowledgeMessage,
+        queuedActions,
+        retryQueuedActions,
+        discardQueuedAction,
       }}
     >
       {children}

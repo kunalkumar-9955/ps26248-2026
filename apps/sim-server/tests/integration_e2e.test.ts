@@ -38,7 +38,7 @@ describe('Phase 6: Full System Integration, Previous-Phase Revalidation & End-to
   // ─────────────────────────────────────────────────────────────────────────────
 
   it('Step 1: Authenticates Instructor as White Cell Director', () => {
-    const auth = authService.authenticateUser({ username: 'director' });
+    const auth = authService.authenticateUser({ username: 'director', password: 'dssc2026' });
     expect(auth).not.toBeNull();
     expect(auth!.user.systemRole).toBe('INSTRUCTOR');
     expect(auth!.user.defaultRole).toBe('WHITE_CELL_DIRECTOR');
@@ -303,10 +303,10 @@ describe('Phase 6: Full System Integration, Previous-Phase Revalidation & End-to
   });
 
   it('Step 7: Authenticates three separate trainees and observer', () => {
-    const authHq = authService.authenticateUser({ username: 'hq_cmd' })!;
-    const authLand = authService.authenticateUser({ username: 'land_cmd' })!;
-    const authAir = authService.authenticateUser({ username: 'air_ctrl' })!;
-    const authObs = authService.authenticateUser({ username: 'observer' })!;
+    const authHq = authService.authenticateUser({ username: 'hq_cmd', password: 'dssc2026' })!;
+    const authLand = authService.authenticateUser({ username: 'land_cmd', password: 'dssc2026' })!;
+    const authAir = authService.authenticateUser({ username: 'air_ctrl', password: 'dssc2026' })!;
+    const authObs = authService.authenticateUser({ username: 'observer', password: 'dssc2026' })!;
 
     expect(authHq).not.toBeNull();
     expect(authLand).not.toBeNull();

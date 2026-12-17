@@ -1,47 +1,31 @@
-# PS 26248: Implementation Status & Phase 7 AAR Analytics Verification
+# PS 26248: Implementation Status (Phase 15 Handover Snapshot)
 
 **Project:** Immersive Multi-Domain Decision-Making Trainer for Degraded Communication Environments  
-**Department:** Ministry of Defence / Defence Services Staff College (DSSC), Wellington  
-**Audit & Integration Date:** 2026-10-12  
-**Classification:** RESTRICTED // DSSC EXERCISE EVALUATION  
-**Status:** PHASE 7 ADVANCED AAR ANALYTICS & EVALUATION VERIFIED
+**Institution:** Ministry of Defence / Defence Services Staff College (DSSC), Wellington  
+**Release Version:** `1.15.0` (`Build ID: ps26248-1.15.0-20261208`)  
+**Last Updated:** 2026-12-08  
+**Overall Release Status:** **`RELEASE BLOCKED`** *(Automated Backend/Engine/DB/SSR/Air-Gap/CLI Suites `100% Passed`; Formal Production Sign-Off Blocked Solely Pending Live Desktop Browser & Physical Screen-Reader Walkthrough)*
 
 ---
 
-## 1. System Feature Verification Matrix
+## 1. Preserved Core Architecture (`v1.15.0`)
 
-| Feature Area | Classification | Frontend | Backend | Sim Engine | Database | Notes & Verifications |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Simulation Tick & Execution Control** | **WORKING** | Header.tsx (`Execute`, `Pause`, `Step`) | `routes/sessions.ts` (`/start`, `/pause`, `/step`) | `engine.ts` (`tick`, `start`, `pause`) | `sessions` table (tick tracking) | Verified in browser and tests: tick increments smoothly, speed alters execution rate, strict `requireAuth` guards director actions. |
-| **Deterministic Seeded Simulation Engine** | **WORKING** | Ticker & session config | `session_manager.ts` (restores seed) | `rng.ts` (Mulberry32 + Box-Muller), `engine.ts` | `sessions.seed` | 13/13 engine tests pass. Identical seed yields byte-for-byte identical random degradation sequences and outcomes. |
-| **Event Log & Event Store** | **WORKING** | Events streamed via WS & displayed in Replay | `ws.ts`, `session_manager.ts`, `replay_manager.ts` | `eventstore.ts`, `engine.ts` | `sim_events`, `session_snapshots`, `injects` tables | Full SQLite persistence with compound indices. Events, snapshots, orders, injects, and probes persisted across server restart. |
-| **Terrain, Units, Objectives & Scenarios** | **WORKING** | `TacticalMap.tsx` Canvas (radar, terrain grid, entities) | `routes/scenarios.ts` | `terrain.ts`, `scenarios.ts` | `custom_scenarios`, `scenario_versions` | Built-in and custom scenarios defined with full combat assets, comms links, PACE tiers, and objective matrices. |
-| **Communication Degradation Pipeline** | **WORKING** | `CommsTerminal.tsx` (channel matrix & loss telemetry) | `session_manager.ts` (`sendMessage`) | `degradation.ts` (6-stage pipeline) | `messages` table | Gilbert-Elliott burst dropout, RF jamming loss, cyber spoofing, bit corruption, GPS drift, and latency fully active. |
-| **Per-Player Belief States & Information Isolation** | **WORKING** | `TacticalMap.tsx` (uncertainty circles, track staleness) | `session_manager.ts` (`sendStateToClient`) | `beliefstate.ts` (`BeliefStateManager`) | Per-player track memory | Verified: Trainees only receive degraded tracks with error ellipses. Ground truth strictly limited to White Cell Director. |
-| **PACE & Dynamic Link Failover** | **WORKING** | `CommsTerminal.tsx` displays PACE tiers | `session_manager.ts` (dynamic failover) | `commgraph.ts` (`getLinksForPace`) | Links metadata | Dynamically routes messages over requested PACE tier and automatically fails over to ALTERNATE/CONTINGENCY when PRIMARY is down/jammed. |
-| **Orders & Decision Rationale Capture** | **WORKING** | `DecisionConsole.tsx` (Directives, Confidence, Info Quality) | `routes/decisions.ts`, `session_manager.ts` | `engine.ts` (`recordDecision`) | `decisions` table | Verified in browser & tests: Orders committed, rationale persisted, and confidence/info quality recorded in SQLite; observers barred. |
-| **Message Transmission & Delivery** | **WORKING** | `CommsTerminal.tsx` (Transmit input & message log) | `routes/messages.ts` | `engine.ts` (pending delivery queue) | `messages` table | Transmit works, messages transit with real latency, status updates to `DELIVERED` when delivery tick is reached, future messages shielded from trainee net. |
-| **EW/Cyber Effects & Outage Diagnosis** | **WORKING** | `DiagnosisPanel.tsx`, `WhiteCellControls.tsx` | `routes/diagnoses.ts`, `routes/sessions.ts` | `commgraph.ts` (Jamming, Cyber compromise) | `diagnoses` table | Verified in browser & tests: White cell injects jamming; trainee diagnosis evaluated against ground truth with instant feedback; observers barred. |
-| **Instructor Dashboard (White Cell)** | **WORKING** | `WhiteCellControls.tsx` (Speed overrides, Instant injects, AAR Button) | `ws.ts`, `session_manager.ts`, `routes/sessions.ts` | `engine.ts` (`triggerInject`) | `sessions`, `injects`, `audit_logs` | God-mode controls, live session stepping, instant injects, speed adjustment, and audit logging verified. |
-| **Scenario Builder & Scenario Library** | **WORKING** | `ScenarioLibraryModal.tsx`, `ScenarioEditorModal.tsx` | `routes/scenarios.ts`, `scenario_manager.ts` | `engine.ts` (sandboxed playtest runner, scenario hydration) | `custom_scenarios`, `scenario_versions` tables | 11 editor sections, interactive Canvas terrain painting, entity placement, mission objectives, comms graph, PACE tiers, degradation sliders, inject timeline, SAGAT probes, rubric, live engine playtest, immutable published versions. 14 scenario tests pass. |
-| **Multiplayer, Room Management & Reconnect** | **WORKING** | `RoomLobbyModal.tsx`, `Header.tsx` (Lobby & Room Code Badges) | `room_manager.ts`, `routes/rooms.ts`, `ws.ts` | Multi-client presence & state synchronization | `rooms`, `room_members` tables | Verified in browser & tests: Room creation, unique tactical join codes, participant roster, live presence tracking, multi-tab support, and role reallocation. |
-| **Freeze Probes & Situation Awareness (SAGAT)** | **WORKING** | `ProbeModal.tsx` (Flash modal, 30s countdown, level badge) | `routes/probes.ts` | Scenario probe schedule | `probe_responses` table | Verified in browser & tests: SAGAT freeze probe triggered, captured trainee response, scored vs ground truth, answered probes excluded from re-prompting. |
-| **Replay & Decision Timeline Scrubber** | **WORKING** | `ReplayTimelineBar.tsx` (Timeline slider, Play/Pause, speeds, markers, perspective switcher) | `routes/replay.ts`, `replay_manager.ts` | `engine.ts` (deterministic Mulberry32 snapshot seeking & fast-forward) | `sim_events`, `session_snapshots`, `decisions`, `injects`, `probe_responses` | Verified in browser & tests: Smooth scrub to any tick, marker jump, speed controls (0.5×–10×), belief-state vs ground-truth role isolation, 403 guard on unauthorized roles. |
-| **Phase 7: Advanced AAR Analytics & Debrief Dossier** | **WORKING** | `AARModal.tsx` (10 Operations-Center tabs, Jump to Replay, Decision Reconstruction) | `aar_analytics.ts`, `routes/aar.ts` (`/api/aar/:sessionId`, `/:sessionId/decision/:id`, `/:sessionId/individual/:role`) | `scoring.ts` (`ScoringEngine`) | `aar_reports`, `instructor_annotations` tables | 10 traceable individual metrics, 4-quadrant Process vs Outcome decoupling with `INSUFFICIENT_EVIDENCE` fallback, decision reconstruction at exact tick (ground truth redacted for trainees), SAGAT Endsley Levels 1-3 analytics, team performance divergence, and persistent annotations. |
-| **Phase 7: Instructor Annotations System** | **WORKING** | `AARModal.tsx` (Annotations tab with directive/recommendation inputs) | `aar_analytics.ts`, `routes/aar.ts` (CRUD endpoints) | Read-only separation | `instructor_annotations` table | Directing Staff can create, edit, view, and delete annotations with target types (`SESSION`, `PARTICIPANT`, `DECISION`). Trainees barred with 403. Simulation records and baseline metrics remain intact. |
-| **Phase 7: Multi-Format Dossier Exports** | **WORKING** | `AARModal.tsx` (`JSON`, `CSV`, `PRINT`) | `routes/aar.ts` (`/:sessionId/csv`, `/:sessionId/print`) | Structured export generator | `aar_reports` table | `ps26248-aar-v2.0` JSON with cryptographic event provenance, structured CSV with RFC 4180 quote escaping across 7 data sections, and print-ready HTML evaluation sheet. |
-| **Authentication & Role Authorization** | **WORKING** | Officer switcher in header, token persistence in localStorage | `auth/service.ts`, `auth/crypto.ts`, `auth/permissions.ts`, `auth/middleware.ts` | Server-enforced role resolution on HTTP and WebSockets | `users`, `auth_tokens`, `audit_logs` tables | Verified in browser & tests: Cryptographic 24h tokens, rate-limiting on login and joins, centralized permission matrix, 403 guards on unauthorized injects, orders, and ground-truth retrieval. |
-| **Database Persistence & Recovery** | **WORKING** | REST & WS data reflection | `db.ts` (`node:sqlite`), `session_manager.ts` | Session recovery on startup | SQLite WAL mode | Tables persist sessions (including COMPLETED), messages, decisions, diagnoses, probe responses, annotations, and AAR reports across server restart. |
-| **Offline Operation & Air-Gapped Security** | **WORKING** | Local static assets, Canvas, Vanilla CSS | Fastify local bind, zero telemetry | Pure local TypeScript | Local SQLite file | 100% offline, zero cloud dependencies, air-gapped ready. |
+- **Monorepo:** `pnpm` workspaces (`packages/schema`, `packages/config`, `packages/engine`, `apps/sim-server`, `apps/web`)
+- **Simulation Engine:** Deterministic `@ps26248/engine` (`Mulberry32`, 6-stage degraded comms pipeline, isolated belief state, rule-based adaptive engine `AI_ENABLED=false`)
+- **Server:** Node.js (`v26.14.0`) + Fastify v4 + `@fastify/websocket` (`ws`) + `@fastify/static` + `@fastify/cors` + `validateRuntimeEnvironment()`
+- **Persistence:** Built-in `node:sqlite` (`DatabaseSync` WAL mode, **Schema v8**, `sim_events`, `session_snapshots`, `idempotency_records`, `audit_logs` SHA-256 hash chain, `retention_policies`, `retention_holds`, `aar_provenance`)
+- **Frontend:** Vite 5 + React 18 + local HTML5 Canvas + bilingual UI (`en`/`hi`) + production `LoginModal`/`Header` security hardening + `0` external CDN requests
+- **Deployment & Release Bundles:** `deploy/ps26248-airgap/` + `release/ps26248-v1.15.0/` (`offline-airgap-bundle/`, `.zip`, `RELEASE_MANIFEST.json`, `SHA256SUMS.txt`, full manuals)
 
 ---
 
-## 2. Test Verification Summary
+## 2. Final Verification Summary
 
-- **Packages in Monorepo:** 6 (`@ps26248/schema`, `@ps26248/config`, `@ps26248/engine`, `@ps26248/web`, `@ps26248/sim-server`, `ps26248-root`)
-- **Total Tests Passing:** 93 / 93 (100% pass rate)
-  - `packages/engine`: 13 / 13 passed (`tests/degradation.test.ts`, `tests/rng.test.ts`, `tests/engine.test.ts`)
-  - `apps/sim-server`: 80 / 80 passed (`tests/server.test.ts`, `tests/rooms.test.ts`, `tests/replay.test.ts`, `tests/scenarios.test.ts`, `tests/integration_e2e.test.ts`, `tests/aar_analytics.test.ts`)
-- **TypeScript Typecheck:** 0 errors across workspace (`pnpm -r typecheck`)
-- **Production Build:** Succeeded in 27.18s (`pnpm -r build`)
-
+| Verification Scope | Evidence | Status |
+| :--- | :--- | :--- |
+| **Typecheck & Production Build (`v1.15.0`)** | `pnpm -r build`, `pnpm -r typecheck`, `pnpm install --frozen-lockfile --offline` | **PASS (`0` errors)** |
+| **Monorepo Automated Suite (`pnpm -r test`)** | **26 files, 164 / 164 tests passed** (`engine` `20`, `web` `16`, `sim-server` `128`) | **PASS** |
+| **End-to-End Suites (`pnpm run test:e2e`)** | `integration_e2e` (`24`), `phase13_governance` (`8`), `phase14_acceptance_e2e` (`2`), `deployment` (`1`), `@ps26248/web` (`16`) | **PASS (`51` tests across targeted files)** |
+| **Clean-Env Startup & CLI Backup/Restore** | Isolated dir `db-init.mjs` -> `dist/index.js` -> `health-check.mjs` -> `backup-cli.mjs create/verify/restore --confirm` | **PASS** |
+| **Release & Air-Gap Bundle Hygiene** | `0` external URLs, `0` hardcoded `dssc2026`, `0` `.env`/`.db*` shipped in `release/` | **PASS** |
+| **Live Chrome / Desktop Browser E2E** | `browser` subagent vs `http://127.0.0.1:3017` | **BLOCKED (`DevToolsActivePort` missing) — Not verified** |

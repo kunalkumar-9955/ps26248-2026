@@ -41,6 +41,7 @@ export const MessageSchema = z.object({
   recipient: z.string(),
   originTick: z.number().int().nonnegative(),
   deliveryTick: z.number().int().nonnegative().optional(),
+  expiresAtTick: z.number().int().nonnegative().optional(),
   sourceReliability: SourceReliabilitySchema,
   informationCredibility: InfoCredibilitySchema,
   content: z.record(z.unknown()),

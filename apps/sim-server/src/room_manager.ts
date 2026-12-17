@@ -1,5 +1,6 @@
 import { db } from './db.js';
 import { sessionManager } from './session_manager.js';
+import { scenarioManager } from './scenario_manager.js';
 import { authService } from './auth/service.js';
 import { checkPermission, type AuthUser } from './auth/permissions.js';
 import type { PlayerRole } from '@ps26248/schema';
@@ -26,6 +27,9 @@ export interface RoomRecord {
   creatorName: string;
   scenarioId: string;
   scenarioTitle: string;
+  curriculumId?: string | null;
+  curriculumVersion?: number | null;
+  exerciseId?: string | null;
   sessionId: string | null;
   status: 'LOBBY' | 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'CLOSED';
   participantLimit: number;
@@ -56,7 +60,8 @@ export class RoomManager {
     creator: AuthUser,
     name: string,
     scenarioId: string,
-    participantLimit = 8
+    participantLimit = 8,
+    trainingContext?: { curriculumId?: string | null | undefined; curriculumVersion?: number | null | undefined; exerciseId?: string | null | undefined }
   ): RoomRecord {
     const perm = checkPermission(creator, 'CREATE_ROOM');
     if (!perm.allowed) {
@@ -73,10 +78,28 @@ export class RoomManager {
 
     const now = new Date().toISOString();
 
+    let resolvedExerciseId = trainingContext?.exerciseId || null;
+    if (!resolvedExerciseId) {
+      const exRow = db.prepare('SELECT id FROM training_exercises WHERE scenario_id = ? LIMIT 1').get(scenarioId) as { id: string } | undefined;
+      if (exRow) resolvedExerciseId = exRow.id;
+    }
+
     db.prepare(`
-      INSERT INTO rooms (id, name, join_code, creator_id, scenario_id, status, participant_limit, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'LOBBY', ?, ?, ?)
-    `).run(roomId, name, joinCode, creator.id, scenarioId, participantLimit, now, now);
+      INSERT INTO rooms (id, name, join_code, creator_id, scenario_id, curriculum_id, curriculum_version, exercise_id, status, participant_limit, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOBBY', ?, ?, ?)
+    `).run(
+      roomId,
+      name,
+      joinCode,
+      creator.id,
+      scenarioId,
+      trainingContext?.curriculumId || null,
+      trainingContext?.curriculumVersion || null,
+      resolvedExerciseId,
+      participantLimit,
+      now,
+      now
+    );
 
     // Add creator as initial member with WHITE_CELL_DIRECTOR role
     const memberId = `mem-${crypto.randomUUID().substring(0, 8)}`;
@@ -135,6 +158,9 @@ export class RoomManager {
       row.creator_id === requestingUserId || members.some((m) => m.userId === requestingUserId)
     );
 
+    const resolvedScenario = scenarioManager.getScenario(row.scenario_id);
+    const scenarioTitle = resolvedScenario?.name || row.scenario_id;
+
     return {
       id: row.id,
       name: row.name,
@@ -142,9 +168,10 @@ export class RoomManager {
       creatorId: row.creator_id,
       creatorName: row.creator_name,
       scenarioId: row.scenario_id,
-      scenarioTitle: row.scenario_id === 'scenario-sir-creek' ? 'Operation Sir Creek Vigilance'
-        : row.scenario_id === 'scenario-thar-desert' ? 'Exercise Desert Shield'
-        : 'Exercise Malacca Chokepoint',
+      scenarioTitle,
+      curriculumId: row.curriculum_id || null,
+      curriculumVersion: row.curriculum_version || null,
+      exerciseId: row.exercise_id || null,
       sessionId: row.session_id,
       status: row.status,
       participantLimit: row.participant_limit,
@@ -227,10 +254,12 @@ export class RoomManager {
     ];
 
     let allocatedRole: PlayerRole = 'OBSERVER';
-    for (const r of availableTraineeRoles) {
-      if (!assignedRoles.includes(r)) {
-        allocatedRole = r;
-        break;
+    if (user.systemRole !== 'OBSERVER') {
+      for (const r of availableTraineeRoles) {
+        if (!assignedRoles.includes(r)) {
+          allocatedRole = r;
+          break;
+        }
       }
     }
 
@@ -357,6 +386,9 @@ export class RoomManager {
         name: room.name,
         scenarioId: room.scenarioId,
         createdBy: actor.displayName,
+        curriculumId: room.curriculumId || null,
+        curriculumVersion: room.curriculumVersion || null,
+        exerciseId: room.exerciseId || null,
       });
       sessionId = newSession.id;
 
@@ -453,6 +485,10 @@ export class RoomManager {
     }
 
     userSockets.add(socketId);
+    if (this.userLastSeen.size > 5000) {
+      const oldest = this.userLastSeen.keys().next().value;
+      if (oldest) this.userLastSeen.delete(oldest);
+    }
     this.userLastSeen.set(userId, Date.now());
   }
 
@@ -467,6 +503,9 @@ export class RoomManager {
         roomMap.delete(userId);
       }
     }
+    if (roomMap.size === 0) {
+      this.socketPresence.delete(roomId);
+    }
 
     this.userLastSeen.set(userId, Date.now());
   }
@@ -476,6 +515,28 @@ export class RoomManager {
     if (!roomMap) return false;
     const userSockets = roomMap.get(userId);
     return !!(userSockets && userSockets.size > 0);
+  }
+
+  public getActivePresenceSummary(): { activeRoomsCount: number; onlineParticipantsCount: number; roomPresence: Array<{ roomId: string; onlineUserIds: string[] }> } {
+    const roomPresence: Array<{ roomId: string; onlineUserIds: string[] }> = [];
+    const uniqueUsers = new Set<string>();
+    for (const [roomId, userMap] of this.socketPresence) {
+      const onlineIds: string[] = [];
+      for (const [userId, sockets] of userMap) {
+        if (sockets.size > 0) {
+          onlineIds.push(userId);
+          uniqueUsers.add(userId);
+        }
+      }
+      if (onlineIds.length > 0) {
+        roomPresence.push({ roomId, onlineUserIds: onlineIds });
+      }
+    }
+    return {
+      activeRoomsCount: roomPresence.length,
+      onlineParticipantsCount: uniqueUsers.size,
+      roomPresence,
+    };
   }
 }
 

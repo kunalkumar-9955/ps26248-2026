@@ -16,6 +16,7 @@ export interface UserProfile {
   rank: string;
   defaultRole: PlayerRole;
   systemRole?: string;
+  preferredLang?: 'en' | 'hi';
 }
 
 export interface RoomMember {
@@ -39,6 +40,9 @@ export interface RoomRecord {
   creatorName: string;
   scenarioId: string;
   scenarioTitle: string;
+  curriculumId?: string | null;
+  curriculumVersion?: number | null;
+  exerciseId?: string | null;
   sessionId: string | null;
   status: 'LOBBY' | 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'CLOSED';
   participantLimit: number;

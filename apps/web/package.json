@@ -1,6 +1,6 @@
 {
   "name": "@ps26248/web",
-  "version": "1.0.0",
+  "version": "1.15.0",
   "private": true,
   "description": "Tactical Multi-Domain Decision-Making Trainer Web Client",
   "type": "module",
@@ -8,7 +8,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node ../sim-server/node_modules/vitest/vitest.mjs run",
+    "test:e2e": "node ../sim-server/node_modules/vitest/vitest.mjs run"
   },
   "dependencies": {
     "@ps26248/config": "workspace:*",
